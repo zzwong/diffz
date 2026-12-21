@@ -2,7 +2,7 @@
 use crate::{
     Result,
     github::scope::GithubKey,
-    provider::{ReviewRemote, SendOutcome},
+    provider::{ReviewRemote, SendOutcome, valid_review_id},
     store::Store,
 };
 use diffz_core::{domain::*, provider::ReviewRules, review::*};
@@ -40,16 +40,14 @@ impl Outbox {
                     .into(),
             );
         }
-        let key = GithubKey::new(&p.target).ok();
-        if p.target.provider.is_github() && key.is_none() {
+        if p.target.provider.is_github() && GithubKey::new(&p.target).is_err() {
             return Err("the pull request identity could not be verified".into());
         }
         // A pending result for this PR and account also blocks a new UUID from sending again.
         if self.store.outbox()?.iter().any(|x| {
             x.prepared.id != p.id
                 && matches!(x.state, OutboxState::UnknownOutcome | OutboxState::InFlight)
-                && (same_pr(&x.prepared.target, &p.target)
-                    || (key.is_some() && GithubKey::new(&x.prepared.target).ok() == key))
+                && same_target(&x.prepared.target, &p.target)
         }) {
             return Err("this PR already has an operation whose result is unresolved".into());
         }
@@ -80,8 +78,9 @@ impl Outbox {
             .remote
             .reviews(&p.target)?
             .iter()
-            .filter_map(|r| r["id"].as_u64())
-            .collect();
+            .map(|r| review_id(&p.target.provider, r))
+            .collect::<Option<_>>()
+            .ok_or("could not establish a valid review baseline")?;
         // The baseline lookup took time, so check the remote state again just before sending.
         if self.remote.current(&p.target)? != p.target {
             return Err("the PR changed just before sending; no request was made".into());
@@ -101,11 +100,11 @@ impl Outbox {
                 entry.diagnostic = Some(reason);
             }
             SendOutcome::Accepted(response) => {
-                entry.remote_id = response["id"].as_u64();
-                let verified = match entry.remote_id {
+                entry.remote_id = review_id(&p.target.provider, &response);
+                let verified = match entry.remote_id.as_ref() {
                     Some(id)
                         if p.target.provider.is_github()
-                            && (id == 0 || entry.baseline_review_ids.contains(&id)) =>
+                            && entry.baseline_review_ids.contains(id) =>
                     {
                         false
                     }
@@ -146,12 +145,14 @@ impl Outbox {
         let reviews = self.remote.reviews(&e.prepared.target)?;
         let mut matches = vec![];
         for r in reviews {
-            let Some(id) = r["id"].as_u64() else { continue };
-            if target.provider.is_github() && (id == 0 || e.baseline_review_ids.contains(&id)) {
+            let Some(id) = review_id(&target.provider, &r) else {
+                continue;
+            };
+            if target.provider.is_github() && e.baseline_review_ids.contains(&id) {
                 continue;
             }
-            if let Some(known) = e.remote_id {
-                if known != id {
+            if let Some(known) = &e.remote_id {
+                if known != &id {
                     continue;
                 }
             } else if e.baseline_review_ids.contains(&id) {
@@ -161,7 +162,7 @@ impl Outbox {
             if !matches_metadata(&e.prepared, &r, marked) {
                 continue;
             }
-            let comments = self.remote.comments(&e.prepared.target, id)?;
+            let comments = self.remote.comments(target, &id)?;
             if matches_review(&e.prepared, &r, &comments, marked) {
                 matches.push(id)
             }
@@ -171,7 +172,7 @@ impl Outbox {
                 self.check_identity(target)?;
             }
             e.state = OutboxState::Confirmed;
-            e.remote_id = Some(matches[0]);
+            e.remote_id = matches.pop();
             e.diagnostic = None;
             self.store.record_outcome(&e, &*self.rules)?;
         }
@@ -196,6 +197,36 @@ impl Outbox {
         Ok(())
     }
 }
+fn review_id(provider: &ProviderId, review: &Value) -> Option<String> {
+    let id = match &review["id"] {
+        Value::String(id) => id.clone(),
+        n => n.as_u64()?.to_string(),
+    };
+    valid_review_id(provider, &id).then_some(id)
+}
+
+// An unresolved send follows repository renames and later revisions. Evidence
+// reads below still require the original GitHub route to match exactly.
+fn same_target(a: &RemoteTarget, b: &RemoteTarget) -> bool {
+    let (left, right) = (&a.repository, &b.repository);
+    if a.provider != b.provider
+        || a.account != b.account
+        || !left.host.eq_ignore_ascii_case(&right.host)
+        || a.pr != b.pr
+        || a.compare != b.compare
+        || left.id != right.id
+    {
+        return false;
+    }
+    match (&a.entire, &b.entire) {
+        (Some(x), Some(y)) => {
+            x.forge == y.forge && x.repository_id == y.repository_id && x.change_id == y.change_id
+        }
+        (None, None) => left.id != 0 || (left.owner == right.owner && left.name == right.name),
+        _ => false,
+    }
+}
+
 fn same_pr(a: &RemoteTarget, b: &RemoteTarget) -> bool {
     a.provider == b.provider
         && a.repository == b.repository
@@ -253,4 +284,98 @@ pub fn matches_review(p: &PreparedReview, r: &Value, comments: &[Value], marked:
     expected.sort();
     actual.sort();
     expected == actual
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn target(provider: ProviderId) -> RemoteTarget {
+        serde_json::from_value(json!({
+            "provider":provider, "repository":{"host":"example.com","id":17,"owner":"org","name":"repo"},
+            "account":"viewer", "pr":7, "target_tip":"a".repeat(40), "comparison_base":"a".repeat(40),
+            "head":"b".repeat(40), "open":true, "pending_review":false
+        })).unwrap()
+    }
+
+    #[test]
+    fn unresolved_send_follows_numeric_repositories_across_renames() {
+        for provider in [ProviderId::GITHUB, ProviderId::GITLAB] {
+            let a = target(provider);
+            let mut b = a.clone();
+            b.repository.host.make_ascii_uppercase();
+            b.repository.name = "renamed".into();
+            b.head = "c".repeat(40);
+            assert!(same_target(&a, &b));
+            assert!(!same_pr(&a, &b));
+            for change in 0..6 {
+                let mut other = b.clone();
+                match change {
+                    0 => other.repository.id += 1,
+                    1 => other.account = "other".into(),
+                    2 => other.repository.host = "another.example.com".into(),
+                    3 => other.pr += 1,
+                    4 => other.provider = ProviderId::ENTIRE,
+                    _ => {
+                        other.compare = Some(CompareRefs {
+                            base: "main".into(),
+                            head: "topic".into(),
+                            direct: false,
+                        })
+                    }
+                }
+                assert!(!same_target(&a, &other));
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_entire_changes_use_opaque_identity_even_with_the_same_slug_and_number() {
+        let mut a = target(ProviderId::ENTIRE);
+        a.repository.id = 0;
+        let mut b = a.clone();
+        b.repository.name = "other".into();
+        assert!(!same_target(&a, &b));
+        a.entire = Some(EntireTarget {
+            forge: "forge".into(),
+            repository_id: "repo-A".into(),
+            placement_id: "placement".into(),
+            change_id: "change".into(),
+            api_origin: "https://example.com".into(),
+            address: "https://example.com/repo/7".into(),
+            project_trail_id: None,
+        });
+        let mut b = a.clone();
+        b.head = "c".repeat(40);
+        assert!(same_target(&a, &b));
+        b.entire.as_mut().unwrap().repository_id = "repo-B".into();
+        assert!(!same_target(&a, &b));
+        b = a.clone();
+        b.entire.as_mut().unwrap().change_id = "different".into();
+        assert!(!same_target(&a, &b));
+    }
+
+    #[test]
+    fn provider_review_evidence_requires_an_exact_id() {
+        let opaque = "01J05FFFFFFFFFFFFFFFFFFFFF";
+        for provider in [ProviderId::GITHUB, ProviderId::GITLAB, ProviderId::ENTIRE] {
+            for invalid in json!([0, "0", "", " ", -1, 1.0, true, {}, []])
+                .as_array()
+                .unwrap()
+            {
+                assert_eq!(review_id(&provider, &json!({"id":invalid})), None);
+            }
+            for id in [json!(444), json!("444")] {
+                assert_eq!(
+                    review_id(&provider, &json!({"id":id})).as_deref(),
+                    Some("444")
+                );
+            }
+            assert_eq!(
+                review_id(&provider, &json!({"id":opaque})).as_deref(),
+                (provider == ProviderId::ENTIRE).then_some(opaque)
+            );
+        }
+    }
 }

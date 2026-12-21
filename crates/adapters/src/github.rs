@@ -1759,7 +1759,8 @@ impl ReviewRemote for GithubWriter {
     fn reviews(&self, t: &RemoteTarget) -> Result<Vec<Value>> {
         self.reader.reviews(t, Cancellation::default())
     }
-    fn comments(&self, t: &RemoteTarget, id: u64) -> Result<Vec<Value>> {
+    fn comments(&self, t: &RemoteTarget, id: &str) -> Result<Vec<Value>> {
+        let id = crate::provider::numeric_review_id(id)?;
         self.reader.review_comments(t, id, Cancellation::default())
     }
     fn send(&self, p: &PreparedReview) -> SendOutcome {

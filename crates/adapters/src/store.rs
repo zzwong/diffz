@@ -4,7 +4,7 @@ mod history;
 #[cfg(test)]
 mod history_tests;
 mod snapshot_rows;
-use crate::{AdapterError, Result};
+use crate::{AdapterError, Result, provider::valid_review_id};
 use diffz_core::{
     domain::*,
     provider::{Cancellation, Opened, RecentSession, ReviewRules, SavedView},
@@ -851,6 +851,14 @@ impl Store {
         p: &PreparedReview,
         rules: &dyn ReviewRules,
     ) -> Result<OutboxEntry> {
+        self.insert_prepared_with_requests(p, rules, None)
+    }
+    pub fn insert_prepared_with_requests(
+        &self,
+        p: &PreparedReview,
+        rules: &dyn ReviewRules,
+        requests: Option<ReviewRequests>,
+    ) -> Result<OutboxEntry> {
         if !p.verify(rules) {
             return Err("prepared review fingerprint mismatch".into());
         }
@@ -859,6 +867,10 @@ impl Store {
             state: OutboxState::Prepared,
             baseline_review_ids: vec![],
             remote_id: None,
+            phase: requests.map(|requests| OutboxPhase {
+                requests,
+                started: None,
+            }),
             diagnostic: None,
         };
         self.db()?.execute(
@@ -883,6 +895,44 @@ impl Store {
                 .query_row("SELECT data FROM outbox WHERE id=?1", [&id.0], |r| r.get(0))?;
         Ok(serde_json::from_str(&raw)?)
     }
+    /// Durably checkpoint provider progress without reserving another send.
+    pub fn update_outbox_phase(
+        &self,
+        p: &PreparedReview,
+        next: OutboxPhase,
+        rules: &dyn ReviewRules,
+    ) -> Result<OutboxEntry> {
+        let mut c = self.db()?;
+        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw: String = tx.query_row(
+            "SELECT data FROM outbox WHERE id=?1 AND state='in_flight'",
+            [&p.id.0],
+            |r| r.get(0),
+        )?;
+        let mut entry: OutboxEntry = serde_json::from_str(&raw)?;
+        if entry.prepared.id != p.id
+            || entry.prepared.fingerprint != p.fingerprint
+            || !p.verify(rules)
+            || !entry.prepared.verify(rules)
+        {
+            return Err("outbox payload changed after preview".into());
+        }
+        if entry.state != OutboxState::InFlight
+            || !entry
+                .phase
+                .as_ref()
+                .is_some_and(|phase| phase.can_advance_to(&next))
+        {
+            return Err("invalid outbox phase transition".into());
+        }
+        entry.phase = Some(next);
+        tx.execute(
+            "UPDATE outbox SET data=?1,updated_at=unixepoch() WHERE id=?2",
+            params![serde_json::to_string(&entry)?, p.id.0],
+        )?;
+        tx.commit()?;
+        Ok(entry)
+    }
     pub fn transition(&self, e: &OutboxEntry, rules: &dyn ReviewRules) -> Result<()> {
         if e.prepared.target.provider.is_github() && e.state == OutboxState::Confirmed {
             return Err("GitHub confirmation requires a verified outbox result".into());
@@ -905,12 +955,25 @@ impl Store {
         let old: OutboxEntry = serde_json::from_str(&raw)?;
         if old.prepared.id != e.prepared.id
             || old.prepared.fingerprint != e.prepared.fingerprint
+            || old.phase != e.phase
             || rules.is_some_and(|r| !e.prepared.verify(r))
         {
             return Err("outbox payload changed after preview".into());
         }
         if !old.state.can_transition(e.state) {
             return Err(format!("bad outbox move {:?} → {:?}", old.state, e.state).into());
+        }
+        let provider = &e.prepared.target.provider;
+        if rules.is_some()
+            && (e
+                .remote_id
+                .iter()
+                .chain(&e.baseline_review_ids)
+                .any(|id| !valid_review_id(provider, id))
+                || (old.state != OutboxState::Prepared
+                    && old.baseline_review_ids != e.baseline_review_ids))
+        {
+            return Err("invalid remote review ID or changed baseline".into());
         }
         tx.execute(
             "UPDATE outbox SET state=?1,data=?2,updated_at=unixepoch() WHERE id=?3",
@@ -920,11 +983,11 @@ impl Store {
         if e.state == OutboxState::Confirmed {
             let id = e
                 .remote_id
+                .as_ref()
                 .ok_or("the confirmed review lacks its remote evidence ID")?;
             if e.prepared.target.provider.is_github()
-                && (id == 0
-                    || old.remote_id.is_some_and(|known| known != id)
-                    || old.baseline_review_ids.contains(&id))
+                && (old.remote_id.as_ref().is_some_and(|known| known != id)
+                    || old.baseline_review_ids.contains(id))
             {
                 return Err("the remote evidence ID does not match this send".into());
             }

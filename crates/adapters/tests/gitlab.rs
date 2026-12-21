@@ -519,7 +519,10 @@ fn gitlab_read_publish_and_history_are_local_mocked() {
         Arc::new(GitlabRules),
         Arc::new(GitlabWriter::new(r)),
     );
-    assert_eq!(o.publish(p.clone()).unwrap().state, OutboxState::Confirmed);
+    let published = o.publish(p.clone()).unwrap();
+    assert_eq!(published.state, OutboxState::Confirmed);
+    // The summary note is 200. The inline discussion's note is 100.
+    assert_eq!(published.remote_id.as_deref(), Some("200"));
     assert!(o.publish(p).is_err());
     store.hide_recent(Some(&s.id)).unwrap();
     assert!(store.recent().unwrap().is_empty());
