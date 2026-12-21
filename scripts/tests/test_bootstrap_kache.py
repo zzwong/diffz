@@ -284,6 +284,24 @@ raise SystemExit(int(os.environ.get("FAKE_EXIT", "0")))
             self.assertEqual(record["env"]["KACHE_BUILD_SCRIPT_CACHE"], "0")
         self.assertFalse(Path(self.env["XDG_CACHE_HOME"]).exists())
 
+    def test_check_targets_use_kache_by_default_and_honor_plain_cargo(self):
+        checkout = self.make_checkout("checks")
+        (checkout / "scripts/check.sh").write_text('exec cargo "$@"\n')
+        for target, mode in (("check", "core"), ("check-native", "native")):
+            with self.subTest(target=target):
+                self.log.unlink(missing_ok=True)
+                self.assert_success(self.run_make(checkout, target, environment={"KACHE": "0"}))
+                plain, = self.records()
+                self.assertEqual(plain["args"], [mode])
+                self.assertEqual(plain["env"]["RUSTC_WRAPPER"], "")
+                self.assertEqual(plain["env"]["RUSTC_WORKSPACE_WRAPPER"], "")
+                self.assertEqual(plain["env"]["KACHE_BUILD_SCRIPT_CACHE"], "0")
+
+                self.assert_success(self.run_make(checkout, target))
+                wrapped = self.records()[-1]
+                self.assertEqual(wrapped["args"], [mode])
+                self.assertTrue(wrapped["env"]["RUSTC_WRAPPER"].endswith("/bin/kache"))
+
 
 if __name__ == "__main__":
     unittest.main()

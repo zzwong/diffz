@@ -24,7 +24,7 @@ gives bootstrap compilation its own temporary target and build directories.
 An inherited `CARGO_BUILD_TARGET` cannot select a different install target.
 Source downloads can still use Cargo's normal registry cache.
 
-The tagged release requires Rust 1.95. Diffz pins Rust 1.99.0.
+The tagged release requires Rust 1.95. Diffz pins Rust 1.100.1.
 Keep the `kache` frontend and its companion `kache-engine` in the same
 directory. The frontend's `--version` forwards to the engine and checks that
 the releases agree. Later invocations verify and reuse the pair across
@@ -120,6 +120,8 @@ make build KACHE_BIN='/absolute/preinstalled tools/kache'
 
 # Wrapper-free escape routes; no Kache bootstrap.
 make build-plain
+make check KACHE=0
+make check-native KACHE=0
 make run KACHE=0 ARGS='--fixture F01'
 make install-dev KACHE=0
 ```
@@ -199,7 +201,7 @@ configuration, or purges another checkout's outputs.
 exercise real file locks and atomic publication without compiling Kache. It
 covers concurrent aliases, two-worktree reuse after target removal, failed and
 wrong-version candidates, retained external/symlink state, host selection,
-spaces, overrides, and both wrapper-free Make routes. CI runs these fixtures on
+spaces, overrides, and wrapper-free Make routes. CI runs these fixtures on
 Linux and macOS; existing Rust/native checks remain in place.
 
 These tests establish bootstrap behavior. They do not substitute for the

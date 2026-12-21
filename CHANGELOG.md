@@ -94,6 +94,11 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `make check` and `make check-native` now honor `KACHE=0` and run with
+  plain Cargo without installing or starting Kache.
+- The shared-cache benchmark records failed upload cleanup and rejects the
+  affected measurement. It still attempts each remaining shutdown and cleanup
+  step if an earlier one fails.
 - On Linux/glibc, diffz caps the allocator at two malloc arenas at startup
   unless `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES` already configures them,
   reducing retained private memory across reviews.
