@@ -401,27 +401,41 @@ the tab.
 
 ## Verification
 
-Automated contract tests can verify URL parsing, subprocess arguments, routing
+Automated contract tests verify URL parsing, subprocess arguments, routing
 responses, diff loading, raw-file preservation, and write refusal without a
-real account. They cannot establish live API compatibility, private-repository
-permissions, or a working native desktop session.
+real account. Live Linux verification against a private Entire-hosted
+two-Change Trail ran on Entire CLI **0.13.7** (#182); the first pass caught
+null `base_sha`/`merge_base_sha` on live open Changes (fixed in #407 / #409)
+and offline errors being reported as authentication failures (#408).
 
-The initial integration has **not been qualified against an authenticated
-live Entire repository or a native Linux/macOS GUI session**. Record those
-observations in [#182](https://github.com/zzwong/diffz/issues/182) before claiming
-full support. Useful live cases are:
+Cases still **not qualified** live are:
 
-- An Entire-hosted repository and a GitHub mirror, including an Entire-only
-  branch; public and private access.
-- A repository whose processing region differs from the login's home region.
-- A single-Change Trail, a multi-Change Trail, and a Trail with partially
-  accessible Changes.
-- Branch movement between refreshes, renamed and deleted files, JSON with
-  deliberate formatting, CRLF, missing trailing newlines, and a large diff.
-- Missing `entire` or `curl`, expired login, revoked repository access,
-  unavailable processing placement, and retryable replica lag.
-- CLI, Open panel, clipboard, existing-window handoff, refresh, local drafts,
-  export, and saved-review resume on both supported desktop platforms.
+- A GitHub mirror on Entire (including an Entire-only branch), a repository in
+  a processing region outside the account's home region, and a large diff.
+- Standalone non-finding discussions, approval history on an approvals-enabled
+  repository, agent-authored findings, and indexed session rows with capture
+  enabled.
+- Naturally expired tokens, revoked access mid-session, unavailable processing
+  placements, retryable replica lag, and offline error wording (#408).
+- macOS desktop GUI sessions and Entire web UI commit/line URL forms (#180,
+  #182).
+
+### Tested with
+
+| CLI version | diffz commit | Date | Platform | Case | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| `0.13.7` | `e8a34fe7` | 2026-12-20 | Linux | Live contract suite (`entire_live`, 8 checks) on open Change (rename, delete, deliberate JSON, Rust) + 2-Change Trail | Passed (8/8; 0 Deprecation/Sunset headers) |
+| `0.13.7` | `e8a34fe7` | 2026-12-20 | Linux | Live contract suite (`entire_live`, 8 checks) on merged Change after `--delete-branch` (binary PNG, CRLF, no final newline) | Passed (8/8) |
+| `0.13.7` | `92473d19` | 2026-12-20 | Linux | `diffz --inspect --trail` on both Changes (file list, rename, delete, binary, deliberate JSON, CRLF, no final newline, gates, Trail intent, sessions) | Passed; diffs matched `git diff <merge-base>..<head>`, gates matched `entire trail show --json`, session count `0` (capture disabled -> `coverage: incomplete`) |
+| `0.13.7` | `92473d19` | 2026-12-20 | Linux (Xvfb) | GUI open via Change URL argument, Open-panel Change URL, and bare Trail URL (2-Change picker with Up/Down/Enter) | Passed |
+| `0.13.7` | `92473d19` | 2026-12-20 | Linux (Xvfb) | On-demand Comments load of human finding (`entire trail finding add`), diff-line placement, and raw context expansion (`Show N above` via `curl`) | Passed (placed on diff line with gutter mark; added 8 unchanged lines) |
+| `0.13.7` | `92473d19` | 2026-12-20 | Linux (Xvfb) | Local draft save, quit, relaunch, and saved-review resume; push new commit + Refresh | Passed (draft persisted across restart; old snapshot stayed pinned and Refresh offered the new head) |
+| `0.13.7` | `92473d19` | 2026-12-20 | Linux | Merge Change with `--delete-branch` and reopen via `--inspect --trail` | Passed (post-merge Change detail supplied pinned `base_sha`/`merge_base_sha`) |
+| `0.13.7` | `f1081127` | 2026-12-20 | Linux | Failure: `entire` missing from `PATH` | Passed: `Install Entire CLI 0.12.2 or newer, then run entire login.` |
+| `0.13.7` | `92473d19` | 2026-12-20 | Linux (Xvfb) | Failure: `curl` missing from `PATH` during context expansion | Passed: `Install curl to read byte-exact Entire source context` |
+| `0.13.7` | `f1081127` | 2026-12-20 | Linux | Failure: signed out (`ENTIRE_CONTEXT` set to unused context) | Passed: `Entire authentication failed. Install Entire CLI 0.12.2 or newer and run entire login.` |
+| `0.13.7` | `f1081127` | 2026-12-20 | Linux | Failure: unreadable / nonexistent repository Change URL | Passed: `Entire could not resolve one accessible repository with this forge-qualified name` |
+| `0.13.7` | `f1081127` / `92473d19` | 2026-12-20 | Linux | Failure: offline (`unshare -Urn`) opening Change and expanding context | Failed (#408): reported `Entire authentication failed. Install Entire CLI 0.12.2 or newer and run entire login.` instead of a connectivity error |
 
 ### Live contract test
 
@@ -478,10 +492,11 @@ For [#234](https://github.com/zzwong/diffz/issues/234), the published regional
 OpenAPI 0.1.0 identifies the `/changes/` routes as current. The installed CLI
 reports **v0.13.7**; its [generated Core client](https://github.com/entireio/cli/blob/ce4ef666e74a9f0a31df8f3e6b968b1fb8a2bf6c/internal/coreapi/oas_client_gen.go)
 uses the published [project resolver](https://docs.entire.com/api-reference/control-plane/projects/resolve-a-canonical-project-reference)
-in place of `/api/v1/projects/resolve/{forge}/{project}`. No signed-in Entire
-requests were used to check these routes. Confirming the exact `parent.path`
-in a signed-in `/changes/` response remains part of
-[#182](https://github.com/zzwong/diffz/issues/182).
+in place of `/api/v1/projects/resolve/{forge}/{project}`. Live signed-in runs
+under [#182](https://github.com/zzwong/diffz/issues/182) confirmed that
+`/changes/` responses supply `parent.path` as
+`/api/v1/{forge}/{project}/trails/{id}` and leave `base_sha`/`merge_base_sha`
+null on open Changes until merged (#407).
 
 | Subject | Primary source |
 | --- | --- |
