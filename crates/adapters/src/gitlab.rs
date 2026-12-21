@@ -1465,7 +1465,8 @@ impl ReviewRemote for GitlabWriter {
             .filter_map(marked_note)
             .collect())
     }
-    fn comments(&self, t: &RemoteTarget, id: u64) -> Result<Vec<Value>> {
+    fn comments(&self, t: &RemoteTarget, id: &str) -> Result<Vec<Value>> {
+        let id = crate::provider::numeric_review_id(id)?;
         let a = MrAddress::from_target(t);
         let note = self.reader.get(
             &a,

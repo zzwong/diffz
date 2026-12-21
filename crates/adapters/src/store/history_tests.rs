@@ -61,7 +61,7 @@ fn start(store: &Store, entry: &mut OutboxEntry) {
 }
 fn confirm(store: &Store, entry: &mut OutboxEntry, id: u64) -> Result<()> {
     entry.state = OutboxState::Confirmed;
-    entry.remote_id = Some(id);
+    entry.remote_id = Some(id.to_string());
     store.record_outcome(entry, &GithubRules)
 }
 fn last(store: &Store, entry: &OutboxEntry) -> Option<String> {

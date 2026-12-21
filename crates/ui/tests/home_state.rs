@@ -189,6 +189,7 @@ fn outbox_entry(state: OutboxState) -> OutboxEntry {
         state,
         baseline_review_ids: Vec::new(),
         remote_id: None,
+        phase: None,
         diagnostic: None,
     }
 }

@@ -214,11 +214,105 @@ impl OutboxState {
         )
     }
 }
+/// Frozen request bytes and retry identities belong to the operation, outside
+/// the user-approved review fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRequests {
+    pub start_payload: String,
+    pub publish_payload: String,
+    pub start_idempotency_key: String,
+    pub publish_idempotency_key: String,
+    pub client_ids: Vec<(DraftId, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartedReview {
+    pub review_id: String,
+    pub code_version_id: String,
+    pub max_comments_per_batch: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub payload: String,
+    pub expected_head_sha: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutboxPhase {
+    Review {
+        requests: ReviewRequests,
+        started: Option<StartedReview>,
+    },
+    Approval {
+        request: ApprovalRequest,
+    },
+}
+
+impl OutboxPhase {
+    /// Checkpoint the start response exactly once, before publishing.
+    pub fn can_advance_to(&self, next: &Self) -> bool {
+        match (self, next) {
+            (
+                Self::Review {
+                    requests,
+                    started: None,
+                },
+                Self::Review {
+                    requests: next_requests,
+                    started: Some(started),
+                },
+            ) => {
+                requests == next_requests
+                    && !started.review_id.trim().is_empty()
+                    && !started.code_version_id.trim().is_empty()
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxEntry {
     pub prepared: PreparedReview,
     pub state: OutboxState,
-    pub baseline_review_ids: Vec<u64>,
-    pub remote_id: Option<u64>,
+    #[serde(deserialize_with = "baseline_ids")]
+    pub baseline_review_ids: Vec<String>,
+    #[serde(default, deserialize_with = "remote_id")]
+    pub remote_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<OutboxPhase>,
     pub diagnostic: Option<String>,
+}
+
+// Version 1 databases can contain both v0.4.2 integers and opaque strings.
+// Decode only the ID fields so RawValue in PreparedComment stays byte-exact.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredId {
+    Legacy(u64),
+    Opaque(String),
+}
+
+impl StoredId {
+    fn into_string<E: serde::de::Error>(self) -> Result<String, E> {
+        match self {
+            Self::Legacy(id) => Ok(id.to_string()),
+            Self::Opaque(id) if id.trim().is_empty() => Err(E::custom("empty remote ID")),
+            Self::Opaque(id) => Ok(id),
+        }
+    }
+}
+
+fn baseline_ids<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
+    Vec::<StoredId>::deserialize(de)?
+        .into_iter()
+        .map(StoredId::into_string)
+        .collect()
+}
+
+fn remote_id<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Option::<StoredId>::deserialize(de)?
+        .map(StoredId::into_string)
+        .transpose()
 }

@@ -1,6 +1,6 @@
 use crate::Result;
 use diffz_core::{
-    domain::{FileId, RemoteTarget, Side, Snapshot},
+    domain::{FileId, ProviderId, RemoteTarget, Side, Snapshot},
     provider::{Cancellation, ReviewRules, SourceChoice},
     review::PreparedReview,
     review_details::Release,
@@ -142,11 +142,27 @@ pub enum SendOutcome {
     Unknown(String),
 }
 
+/// GitHub review and GitLab summary-note endpoints require canonical decimal IDs.
+pub(crate) fn numeric_review_id(id: &str) -> Result<u64> {
+    id.parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0 && !id.starts_with(['+', '0']))
+        .ok_or_else(|| "invalid numeric review ID".into())
+}
+
+pub(crate) fn valid_review_id(provider: &ProviderId, id: &str) -> bool {
+    if provider.is_github() || *provider == ProviderId::GITLAB {
+        numeric_review_id(id).is_ok()
+    } else {
+        !id.trim().is_empty()
+    }
+}
+
 /// Reviews and comments are normalized to GitHub's API shape so the outbox can match them.
 pub trait ReviewRemote: Send + Sync {
     fn current(&self, t: &RemoteTarget) -> Result<RemoteTarget>;
     fn reviews(&self, t: &RemoteTarget) -> Result<Vec<Value>>;
-    fn comments(&self, t: &RemoteTarget, id: u64) -> Result<Vec<Value>>;
+    fn comments(&self, t: &RemoteTarget, id: &str) -> Result<Vec<Value>>;
     fn send(&self, p: &PreparedReview) -> SendOutcome;
 }
 
