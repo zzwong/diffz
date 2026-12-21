@@ -163,11 +163,13 @@ fn entire_captures_are_redacted_and_have_provenance() {
         .unwrap();
     assert!(status.success(), "Entire fixture hygiene check failed");
 
-    // Verify JWT detection covers unsigned empty-signature tokens and
-    // whitespace after '{' in the Base64URL-encoded header.
+    // Verify JWT detection covers unsigned empty-signature tokens,
+    // whitespace after '{' in the Base64URL-encoded header, and 3-char '{}' claims,
+    // while allowing benign dotted names that merely contain "eyJ".
     let unsigned_jwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.";
     let spaced_header_jwt = "eyAiYWxnIjogIkhTMjU2IiB9.eyAic3ViIjogIjEyMzQ1Njc4OTAiIH0.sig";
-    for sample in [unsigned_jwt, spaced_header_jwt] {
+    let empty_claims_jwt = "eyAiYWxnIjogIm5vbmUiIH0.e30.";
+    for sample in [unsigned_jwt, spaced_header_jwt, empty_claims_jwt] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("manifest.json"),
@@ -189,6 +191,28 @@ fn entire_captures_are_redacted_and_have_provenance() {
             "hygiene check should reject JWT variant: {sample}"
         );
     }
+
+    let ok_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        ok_dir.path().join("manifest.json"),
+        r#"{"cli_version":"0.13.7","captured_at":"2026-12-20","files":["ok.json"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        ok_dir.path().join("ok.json"),
+        r#"{"path":"hockeyJersey.test.rs"}"#,
+    )
+    .unwrap();
+    let ok_out = std::process::Command::new("python3")
+        .args(["-I", "-c", script])
+        .arg(ok_dir.path())
+        .output()
+        .unwrap();
+    assert!(
+        ok_out.status.success(),
+        "hygiene check should not reject benign dotted filename: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
 }
 
 #[test]
