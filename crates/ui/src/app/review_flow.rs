@@ -301,7 +301,7 @@ impl Workbench {
         }
         let draft = d.clone();
         self.discard_candidate = None;
-        self.prepared = None;
+        self.review_preview = None;
         self.save_draft(draft, cx);
         cx.notify();
     }
@@ -491,7 +491,7 @@ impl Workbench {
         if self.discard_candidate.as_ref() == Some(&discarded.id) {
             self.discard_candidate = None;
         }
-        self.prepared = None;
+        self.review_preview = None;
         self.status = "Discarded the local draft; nothing was published.".into();
     }
 
@@ -536,23 +536,49 @@ impl Workbench {
         let Some(a) = &self.active else { return };
         let services = self.services.clone();
         let id = a.snapshot.id.clone();
-        let drafts = a.drafts.iter().filter(|d| !d.published).cloned().collect();
         let verdict = self.verdict_in_force();
+        let standalone = verdict == Verdict::Approve
+            && a.snapshot
+                .remote
+                .as_ref()
+                .is_some_and(|t| t.provider == ProviderId::ENTIRE);
+        let drafts = a
+            .drafts
+            .iter()
+            .filter(|d| !standalone && !d.published)
+            .cloned()
+            .collect();
         let summary = self.summary_input.read(cx).value().to_string();
-        self.prepared = None;
+        self.review_preview = None;
         self.busy = true;
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { services.prepare(&id, drafts, verdict, summary) })
+            let (id, summary, result) = cx
+                .background_spawn(async move {
+                    let result = services.prepare_preview(&id, drafts, verdict, summary.clone());
+                    (id, summary, result)
+                })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 app.busy = false;
                 match result {
-                    Ok(p) => {
-                        app.prepared = Some(p);
-                        app.status =
-                            "Payload frozen. Review each item; nothing has gone out.".into()
+                    Ok(preview)
+                        if app.panel == Panel::Preview
+                            && app.active.as_ref().is_some_and(|a| a.snapshot.id == id)
+                            && app.verdict_in_force() == verdict
+                            && app.summary_input.read(cx).value().as_str() == summary =>
+                    {
+                        app.status = match &preview {
+                            ReviewPreview::Ready(_) => {
+                                "Payload frozen. Review each item before sending."
+                            }
+                            ReviewPreview::LocalOnly(_) => {
+                                "All drafts stay local. Nothing can be sent yet."
+                            }
+                        }
+                        .into();
+                        app.review_preview = Some(preview);
                     }
+                    Ok(_) => app.status = "The review changed. Prepare another preview.".into(),
                     Err(e) => app.status = e.message,
                 }
                 cx.notify();
@@ -587,9 +613,21 @@ impl Workbench {
         if self.busy {
             return;
         }
-        let Some(p) = self.prepared.clone() else {
+        let Some(ReviewPreview::Ready(p)) = &self.review_preview else {
             return;
         };
+        if self.panel != Panel::Preview
+            || !self.services.writes_enabled_for(&p.target.provider)
+            || self
+                .active
+                .as_ref()
+                .is_none_or(|a| a.snapshot.id != p.snapshot)
+            || self.verdict_in_force() != p.verdict
+            || self.summary_input.read(cx).value().as_str() != p.summary
+        {
+            return;
+        }
+        let p = p.as_ref().clone();
         let services = self.services.clone();
         self.busy = true;
         cx.spawn(async move |this, cx| {
@@ -606,7 +644,7 @@ impl Workbench {
                             entry.diagnostic.clone().unwrap_or_default()
                         );
                         app.mark_confirmed_drafts_published(&entry);
-                        app.prepared = None;
+                        app.review_preview = None;
                         app.set_panel(Panel::Outbox);
                     }
                     Err(e) => app.status = e.message,
@@ -635,10 +673,20 @@ impl Workbench {
                 app.busy = false;
                 match r {
                     Ok(entry) => {
-                        app.status = format!(
-                            "Reconciliation: {:?}. No resend was attempted.",
-                            entry.state
-                        );
+                        app.status = if entry.state == OutboxState::UnknownOutcome {
+                            format!(
+                                "Result unknown. {}",
+                                entry
+                                    .diagnostic
+                                    .as_deref()
+                                    .unwrap_or("No resend was attempted.")
+                            )
+                        } else {
+                            format!(
+                                "Reconciliation: {:?}. No resend was attempted.",
+                                entry.state
+                            )
+                        };
                         app.mark_confirmed_drafts_published(&entry);
                     }
                     Err(e) => app.status = e.message,
@@ -650,3 +698,6 @@ impl Workbench {
         .detach();
     }
 }
+
+#[cfg(all(test, unix))]
+mod entire_tests;

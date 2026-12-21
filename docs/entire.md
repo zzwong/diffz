@@ -1,8 +1,8 @@
 # Entire support
 
 Diffz opens a repository Change within an [Entire](https://entire.com) Trail
-as a read-only review. It uses your Entire CLI login to load the change and
-its diff, and `curl` to fetch source context without reformatting the file.
+using your Entire CLI login. It uses `curl` to fetch source context without
+reformatting the file. [Publishing](#publishing) is off by default.
 The initial integration covers Entire-hosted repositories and GitHub mirrors.
 It does not yet cover every Entire feature; the remaining work is listed
 under [Roadmap](#roadmap).
@@ -156,8 +156,8 @@ does not read `.entire/metadata` or the checkpoint refs. The
   whole Change stay in their own group. "Hide from diff" removes the marks
   without moving any row, and the filters apply to the marks too. See
   [Findings on diff lines](#findings-on-diff-lines).
-- Keep comments as local drafts and allow local export. Entire publishing is
-  unavailable, including when GitHub or GitLab write flags are enabled.
+- Keep comments as local drafts, export them, or preview findings and approvals
+  when you enable publishing for this launch.
 
 Open, draft, closed, and merged Changes can be read when Entire supplies the
 complete immutable revision set. A terminal Change does not need its former
@@ -171,6 +171,47 @@ workflow.
 `--compare` continues to accept the GitHub and GitLab forms described in
 [Comparing two refs](usage.md#comparing-two-refs). The absence of session or
 review details in Diffz is not evidence that Entire has none.
+
+## Publishing
+
+Start diffz with `--allow-entire-writes` and open **Review** on a Change.
+The flag applies to this launch only. If a running window lacks permission,
+quit it and start again with the flag. Opening and refreshing a Change only
+read from Entire. You must confirm the preview in the window to publish.
+
+- **Approve** records your approval for the exact head shown in the preview.
+  You can include a summary. Draft comments stay local.
+- **Publish findings** sends a summary, findings, or both. Each comment becomes
+  a low-severity finding under your account and counts toward the repository's
+  Findings gate. On a GitHub mirror, findings go to Entire only and do not
+  appear on the GitHub pull request.
+
+Choose **Continue to Review**. Check the account, repository, revision and
+text before confirming. File comments require a file at the reviewed head.
+Lines and ranges must be on the new side of one hunk. The preview lists drafts
+that stay local and explains why. If all drafts stay local, add a summary or
+a finding on the reviewed head before you can confirm.
+
+You can send up to 100 findings at once. Entire can set a lower limit.
+Diffz limits the encoded request to 2 MiB, including the summary, comments
+and selected text, so it can check the full batch after a lost response.
+
+Diffz checks your account, the Change and its revisions before sending. If
+the head moved, choose **Refresh** and prepare a new preview. For findings,
+diffz starts a review at the displayed comparison base and head, checks the
+returned revision and batch limit, then saves the review ID before sending
+the batch. Approval uses a separate request with the expected head. If
+Entire refuses an approval without reporting a head mismatch, check whether
+approvals are enabled for the Change.
+
+If the outbox shows **Result unknown**, choose **Reconcile**. This reads
+Entire without resending, even after a restart with publishing off. Diffz
+checks the saved review ID, summary and all findings across pages. The
+review and every finding must identify your account. For approvals, diffz
+looks for one new approval by your account on the reviewed head with the
+same message. If the start response was lost, there is no review ID to
+check. Incomplete or ambiguous evidence leaves the operation unresolved
+and blocks another send for the same Change and account.
 
 ## Authentication and data routing
 
@@ -239,6 +280,21 @@ The user's account and repository permissions govern reads, including private
 repositories. The published Git-data API requires a bearer with pull access;
 a public web page does not establish an anonymous API contract. Diffz uses the
 own-account workflow, which does not require registering an Entire plugin.
+
+### Review revisions and approvals
+
+Entire can reuse a code version created by a push. If the start response or
+a review snapshot returns `base_sha: null`, diffz reads
+`GET /api/v1/repos/{placement}/changes/{number}/reviews/{review_id}/diff`
+once per check, with a 32 MiB response limit. The code version ID, comparison
+base and head must all match. Diffz also checks the head on the original
+response and each snapshot page. If verification fails, diffz stops before
+sending findings or leaves an uncertain result unresolved.
+
+Diffz sends `approve` and accepts `approved` or `approve` in the response
+and approval history. The commit and message must match the preview. An
+HTTP 409 indicates a moved head only when the error code or type identifies
+`approval_head_mismatch`. Other conflicts can mean approvals are disabled.
 
 ### Diff and source context
 
@@ -350,8 +406,10 @@ cannot be read is left out with a notice.
 
 The approval history is read from
 `GET /api/v1/repos/{placement}/changes/{number}/approvals` when you expand it,
-with the same account and Change pin checks as the discussion reader. It is
-kept in memory and not saved with the review. The route declares no
+with the same account and Change pin checks as the discussion reader. The
+displayed history stays in memory. Before sending an approval, the outbox
+reads the history separately and saves the existing approval IDs so it can
+exclude them during reconciliation. The route declares no
 pagination, so the list is shown as returned, with no completeness claim. An
 event on a commit other than the displayed head is labelled "on an earlier
 commit". A failed read, including a 404, shows a notice under Reviewers and
@@ -402,9 +460,10 @@ the tab.
 ## Verification
 
 Automated contract tests verify URL parsing, subprocess arguments, routing
-responses, diff loading, raw-file preservation, and write refusal without a
-real account. The fake CLI in `crates/adapters/tests/support/fake_entire.py`
-uses redacted responses from a private two-Change Trail on Linux with Entire
+responses, diff loading, raw-file preservation, publishing and recovery
+without a real account. The fake CLI in
+`crates/adapters/tests/support/fake_entire.py` uses redacted responses from
+a two-Change Trail on Linux with Entire
 CLI **0.13.7** (#182). The captured scenario replays the responses unchanged,
 including the diff and the raw JSON file read through the fake curl. Other
 scenarios add cases such as pagination, indexed sessions and access failures.
@@ -492,7 +551,6 @@ The following areas remain separate from opening one Change:
 | Multi-Change Trails | [#239](https://github.com/zzwong/diffz/issues/239) | The Change picker, its partial-access notice, and the command that reopens the picker for the parent Trail of the open Change are included. |
 | Review and CI context | [#238](https://github.com/zzwong/diffz/issues/238) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)), an on-demand list of findings and discussions, and findings placed on diff lines when their location matches the displayed head are included. Add richer check history. |
 | Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
-| Review publishing | [#181](https://github.com/zzwong/diffz/issues/181) | Add an explicit write capability, preview, correct permission checks, stale-head validation, and outbox reconciliation before offering remote comments or approvals. |
 | Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |
 
 ## Research baseline and primary sources

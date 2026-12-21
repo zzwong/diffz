@@ -862,6 +862,13 @@ impl Store {
         if !p.verify(rules) {
             return Err("prepared review fingerprint mismatch".into());
         }
+        if p.target.provider == ProviderId::ENTIRE
+            && p.verdict == Verdict::Comment
+            && p.comments.is_empty()
+            && p.summary.trim().is_empty()
+        {
+            return Err("an empty Entire review cannot enter the outbox".into());
+        }
         if let Some(phase) = &phase {
             match phase {
                 OutboxPhase::Review {
@@ -945,6 +952,9 @@ impl Store {
         Ok(entry)
     }
     pub fn transition(&self, e: &OutboxEntry, rules: &dyn ReviewRules) -> Result<()> {
+        if e.prepared.target.provider == ProviderId::ENTIRE && e.state == OutboxState::Confirmed {
+            return Err("Entire confirmation requires a verified outbox result".into());
+        }
         if e.prepared.target.provider.is_github() && e.state == OutboxState::Confirmed {
             return Err("GitHub confirmation requires a verified outbox result".into());
         }
@@ -975,6 +985,18 @@ impl Store {
             return Err(format!("bad outbox move {:?} → {:?}", old.state, e.state).into());
         }
         let provider = &e.prepared.target.provider;
+        // A second outbox handle must not slip between the preflight reads
+        // and the first write. Claim the Change inside the same transaction.
+        if *provider == ProviderId::ENTIRE && e.state == OutboxState::InFlight {
+            let mut q =
+                tx.prepare("SELECT data FROM outbox WHERE state IN ('in_flight','unknown')")?;
+            for raw in q.query_map([], |row| row.get::<_, String>(0))? {
+                let other: OutboxEntry = serde_json::from_str(&raw?)?;
+                if crate::outbox::same_target(&other.prepared.target, &e.prepared.target) {
+                    return Err("this Change has an unresolved operation".into());
+                }
+            }
+        }
         if rules.is_some()
             && (e
                 .remote_id

@@ -15,8 +15,9 @@ scripts and other tools can call it without blocking.
 - Otherwise a new window starts in the background and writes errors to
   `diffz.log` in the state directory.
 - A running window refuses a new review while a comment is being written, and
-  refuses requests for write permissions (`--allow-github-writes` or
-  `--allow-gitlab-writes`) that it was not started with.
+  refuses requests for write permissions (`--allow-github-writes`,
+  `--allow-gitlab-writes`, or `--allow-entire-writes`) that it was not started
+  with.
 - Pass `--foreground` to run the window in the terminal and wait for it to
   close.
 
@@ -229,11 +230,16 @@ attributes.
 ## Publishing reviews
 
 Comments and review summaries stay local drafts in SQLite until you publish
-them. Publishing is off by default; start diffz with `--allow-github-writes`
-for GitHub or `--allow-gitlab-writes` for GitLab, then open **Review**
-(**Preview Review** in the File menu) and confirm the **Review preview** panel
-before anything leaves the machine. A local outbox tracks sent items so an
-interrupted batch can be reconciled rather than sent twice.
+them. Publishing is off by default. Start diffz with `--allow-github-writes`
+for GitHub, `--allow-gitlab-writes` for GitLab, or `--allow-entire-writes` for
+Entire. Open **Review** (**Preview Review** in the File menu) and confirm the
+preview to send it. The outbox tracks each send so you can check an interrupted
+batch without sending it twice.
+
+On an Entire Change, **Approve** leaves draft comments local. **Publish
+findings** sends a summary, low-severity findings, or both. Review the list of
+drafts that stay local before confirming. See [Publishing on
+Entire](entire.md#publishing) for location rules and recovery.
 
 The comment composer writes Markdown. Its toolbar inserts headings, emphasis,
 quotes, code, links, lists, and checklists around the selection, and Preview

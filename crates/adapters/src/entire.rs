@@ -1,7 +1,7 @@
-//! Read-only Entire Trails. The released `entire` CLI owns login and JSON API
-//! transport; curl reads raw blobs because `entire api` reformats JSON bodies.
+//! Entire Trails. The released `entire` CLI owns login and JSON reads.
+//! curl preserves raw blobs and sends frozen requests without redirects.
 //! Every read is bounded, and repository placement and immutable refs are checked
-//! before a snapshot is installed. No review, approval, or merge endpoint is used.
+//! before a snapshot is installed. Only the outbox sends mutations.
 use crate::{
     AdapterError, Result,
     process::{ProcessRequest, Runner, resolve_program},
@@ -23,6 +23,7 @@ mod approvals;
 mod checkpoints;
 mod discussions;
 mod findings;
+pub(crate) mod publish;
 pub use discussions::{
     DiscussionDetail, DiscussionList, DiscussionMessage, DiscussionParticipant, DiscussionReply,
     DiscussionSummary,
@@ -35,7 +36,6 @@ mod routing;
 mod selection;
 pub use selection::{ChangeChoice, TrailChoices};
 
-const READ_ONLY: &str = "Entire Trails are read-only in Diffz. Local drafts and exports remain available; publish reviews in Entire.";
 const SOURCE_LINK_UNAVAILABLE: &str =
     "Entire immutable source links are not available yet; open the Trail in your browser.";
 const MAX_RESPONSE: usize = 32 * 1024 * 1024;
@@ -1068,10 +1068,6 @@ impl EntireReader {
                 .as_str()
                 .and_then(|url| crate::entire_sessions::change_url(url, &a.host));
             snapshot.overview.sessions = Some(sessions);
-            snapshot
-                .overview
-                .notices
-                .push(ReviewNotice::Fact(READ_ONLY.into()));
             snapshot.overview.notices.push(ReviewNotice::Fact(
                 "Entire findings and discussions load on demand in Comments.".into(),
             ));
@@ -1182,46 +1178,13 @@ impl EntireReader {
             &[("ref", revision)],
         );
         let url = format!("{origin}{endpoint}");
-        let mut request = ProcessRequest::new(curl.clone()).args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--globoff",
-            "--path-as-is",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-redirs",
-            "0",
-            "--connect-timeout",
-            "10",
-            "--max-time",
-            "60",
-            "--max-filesize",
-            "33554432",
-            "--request",
-            "GET",
-            "--header",
-            "Accept: application/octet-stream",
-            "--config",
-            "-",
-            "--url",
+        let request = Self::curl_request(
+            curl,
+            &login,
             &url,
-            "--write-out",
-            "\nDIFFZ_ENTIRE_HTTP:%{http_code}",
-            // Headers go to stderr so the body stays byte-exact on stdout. Only
-            // Retry-After and Entire-Path are read from them.
-            "--dump-header",
-            "/dev/stderr",
-        ]);
-        // --disable is first, so user curlrc cannot enable redirects, tracing,
-        // output files, or another URL. No token is passed in argv or a file.
-        request.stdin =
-            format!("header = \"Authorization: Bearer {}\"\n", login.token).into_bytes();
-        request.deadline = Duration::from_secs(65);
-        // One byte over the limit still arrives, so raw_response can name the limit.
-        request.stdout_limit = MAX_RESPONSE + CURL_STATUS.len() + 4;
+            "GET",
+            "Accept: application/octet-stream",
+        );
         failure::retry(&cancel, || {
             let output = Runner::run(request.clone(), cancel.clone())?;
             if !output.status.success() {
@@ -1240,6 +1203,55 @@ impl EntireReader {
             let headers = failure::last_response(&stderr).map_or("", |(_, headers)| headers);
             Ok(Err(Failure::read(status, headers, &body)))
         })
+    }
+    fn curl_request(
+        curl: &std::path::Path,
+        login: &Login,
+        url: &str,
+        method: &str,
+        accept: &str,
+    ) -> ProcessRequest {
+        let mut request = ProcessRequest::new(curl.to_path_buf()).args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--globoff",
+            "--path-as-is",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-redirs",
+            "0",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "60",
+            "--max-filesize",
+            "33554432",
+            "--request",
+            method,
+            "--header",
+            accept,
+            "--config",
+            "-",
+            "--url",
+            url,
+            "--write-out",
+            "\nDIFFZ_ENTIRE_HTTP:%{http_code}",
+            // Headers go to stderr so the body stays byte-exact on stdout. Only
+            // Retry-After and Entire-Path are read from them.
+            "--dump-header",
+            "/dev/stderr",
+        ]);
+        // --disable is first, so user curlrc cannot enable redirects, tracing,
+        // output files, or another URL. No token is passed in argv or a file.
+        request.stdin =
+            format!("header = \"Authorization: Bearer {}\"\n", login.token).into_bytes();
+        request.deadline = Duration::from_secs(65);
+        // One byte over the limit still arrives, so raw_response can name the limit.
+        request.stdout_limit = MAX_RESPONSE + CURL_STATUS.len() + 4;
+        request
     }
 }
 
@@ -1666,10 +1678,7 @@ impl ReviewRules for EntireRules {
         "Open a Change URL, or a Trail with one complete readable Change. Sign in with entire login."
     }
     fn write_flag(&self) -> &str {
-        ""
-    }
-    fn read_only_reason(&self) -> Option<&str> {
-        Some(READ_ONLY)
+        "--allow-entire-writes"
     }
     fn source_link_unavailable_reason(&self) -> Option<&str> {
         Some(SOURCE_LINK_UNAVAILABLE)
@@ -1687,11 +1696,28 @@ impl ReviewRules for EntireRules {
         // No guessed web revision selector or line anchor is returned.
         String::new()
     }
-    fn supports(&self, _verdict: Verdict) -> bool {
-        false
+    fn supports(&self, verdict: Verdict) -> bool {
+        matches!(verdict, Verdict::Approve | Verdict::Comment)
     }
-    fn payload(&self, _review: &PreparedReview) -> Box<RawValue> {
-        RawValue::from_string("null".into()).expect("literal JSON")
+    fn check(
+        &self,
+        verdict: Verdict,
+        summary: &str,
+        drafts: &[Draft],
+    ) -> std::result::Result<(), diffz_core::review::ReviewError> {
+        use diffz_core::review::ReviewError;
+        if !self.supports(verdict) {
+            return Err(ReviewError(
+                "Entire does not support requesting changes".into(),
+            ));
+        }
+        if verdict == Verdict::Comment && summary.trim().is_empty() && drafts.is_empty() {
+            return Err(ReviewError("add a summary or a finding".into()));
+        }
+        Ok(())
+    }
+    fn payload(&self, review: &PreparedReview) -> Box<RawValue> {
+        publish::payload(review)
     }
 }
 
@@ -1799,7 +1825,10 @@ impl ReviewProvider for EntireProvider {
         self.reader()?.source(target, path, revision, cancel)
     }
     fn remote(&self) -> Result<Arc<dyn ReviewRemote>> {
-        Err(READ_ONLY.into())
+        Err("Entire requires a checkpointed outbox".into())
+    }
+    fn outbox(&self, store: Arc<crate::store::Store>) -> Result<crate::outbox::Outbox> {
+        Ok(crate::outbox::Outbox::entire(store, self.reader()?.clone()))
     }
 }
 

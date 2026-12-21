@@ -44,7 +44,7 @@ Usage:
 Options:
   --pr OWNER/REPO#N         Open a pull request on GitHub, fetched by the installed gh
   --mr URL                  Open a merge request on GitLab, fetched by the installed glab
-  --trail URL               Open an Entire Trail, read-only, using the installed entire and curl
+  --trail URL               Open an Entire Trail using the installed entire and curl
   --compare URL             Open a GitHub or GitLab compare of two refs, read-only, fetched by gh or glab
   --patch FILE              Show a unified diff file
   --git REPO                Diff --base (default main) against --head (default HEAD)
@@ -57,6 +57,7 @@ Options:
   --theme REF               "current" (Omarchy), a theme name, or a path to one theme's colors.toml or its folder
   --allow-github-writes     Let reviews be published to GitHub after a preview
   --allow-gitlab-writes     Let comments and approvals go to GitLab after a preview
+  --allow-entire-writes     Let findings and approvals go to Entire after a preview
   --foreground              Run the window in this process and wait until it closes
   --json                    Report the handoff or launch as one JSON line on stdout
   --inspect                 Print the snapshot currently loaded as JSON and stop
@@ -77,8 +78,8 @@ exit status says whether the request was taken. --help, --version, --doctor, --i
 
 Run with no arguments and diffz opens Home. Repositories are only read:
 diffz will not check out, stage, or alter anything in them. All network access
-happens inside gh, glab, entire, or curl. GitHub and GitLab writes additionally need
-an --allow-*-writes flag. Entire Trails are read-only; local drafts can be exported.
+happens inside gh, glab, entire, or curl. Publishing needs the provider’s --allow-*-writes
+flag and confirmation in the review preview.
 "#;
 #[derive(Debug)]
 struct Options {
@@ -87,6 +88,7 @@ struct Options {
     state: Option<PathBuf>,
     writes: bool,
     gitlab_writes: bool,
+    allow_entire_writes: bool,
     inspect: bool,
     foreground: bool,
     json: bool,
@@ -108,6 +110,7 @@ fn parse_with_detect(
     let mut state = None;
     let mut writes = false;
     let mut gitlab_writes = false;
+    let mut allow_entire_writes = false;
     let mut inspect = false;
     let mut positional = false;
     let mut foreground = false;
@@ -163,6 +166,7 @@ fn parse_with_detect(
             "--state-dir" => state = Some(PathBuf::from(next()?)),
             "--allow-github-writes" => writes = true,
             "--allow-gitlab-writes" => gitlab_writes = true,
+            "--allow-entire-writes" => allow_entire_writes = true,
             "--mr" => set_source(
                 &mut source,
                 OpenRequest::Remote {
@@ -222,6 +226,7 @@ fn parse_with_detect(
         state,
         writes,
         gitlab_writes,
+        allow_entire_writes,
         inspect,
         foreground,
         json,
@@ -404,6 +409,9 @@ fn launch_args(
     if options.writes {
         args.push("--allow-github-writes".into());
     }
+    if options.allow_entire_writes {
+        args.push("--allow-entire-writes".into());
+    }
     if options.gitlab_writes {
         args.push("--allow-gitlab-writes".into());
     }
@@ -482,6 +490,7 @@ fn writes(options: &Options) -> diffz_adapters::handoff::Writes {
     diffz_adapters::handoff::Writes {
         github: options.writes,
         gitlab: options.gitlab_writes,
+        allow_entire_writes: options.allow_entire_writes,
     }
 }
 /// Gives the request to the window running on `state`, or starts one in the background. Either
@@ -793,7 +802,14 @@ fn run(activation_token: Option<String>) -> Result<()> {
     if !options.inspect && !options.foreground && std::os::unix::process::parent_id() != 1 {
         return hand_off(&options, &state, activation_token);
     }
-    let open = || Services::new_with_providers(&state, options.writes, options.gitlab_writes);
+    let open = || {
+        Services::with_write_permissions(
+            &state,
+            options.writes,
+            options.gitlab_writes,
+            options.allow_entire_writes,
+        )
+    };
     // Another window can take the state first when two start at once; it gets the request.
     #[cfg(all(unix, feature = "desktop"))]
     let services = match options.inspect {
@@ -1524,7 +1540,7 @@ mod tests {
             assert_eq!(positional.request, expected);
             assert_eq!(explicit.request, expected);
             assert!(positional.inspect && explicit.json);
-            assert!(!explicit.writes && !explicit.gitlab_writes);
+            assert!(!explicit.writes && !explicit.gitlab_writes && !explicit.allow_entire_writes);
 
             let args =
                 launch_args(&explicit, Path::new("/state"), explicit.request.as_ref()).unwrap();
@@ -1542,7 +1558,7 @@ mod tests {
         }
     }
     #[test]
-    fn entire_trail_flag_rejects_other_sources_and_has_no_write_permission_flag() {
+    fn entire_trail_flag_rejects_other_sources_and_preserves_opt_in() {
         for address in [
             "12",
             "project/repo#12",
@@ -1555,7 +1571,10 @@ mod tests {
                 "{address}"
             );
         }
-        assert!(parse_pure(["--allow-entire-writes".into()]).is_err());
+        let opts = parse_pure(["--allow-entire-writes".into()]).unwrap();
+        let args = launch_args(&opts, Path::new("/state"), None).unwrap();
+        let relaunched = parse_pure(args).unwrap();
+        assert!(relaunched.allow_entire_writes && !relaunched.writes && !relaunched.gitlab_writes);
         let error = parse_pure(
             [
                 "--trail",

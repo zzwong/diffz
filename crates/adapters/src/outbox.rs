@@ -1,6 +1,7 @@
 //! Publication records durable outcomes conservatively. No state permits an automatic retry.
 use crate::{
     Result,
+    entire::{EntireReader, EntireRules},
     github::scope::GithubKey,
     provider::{ReviewRemote, SendOutcome, valid_review_id},
     store::Store,
@@ -9,10 +10,15 @@ use diffz_core::{domain::*, provider::ReviewRules, review::*};
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
+enum Transport {
+    Single(Arc<dyn ReviewRemote>),
+    Entire(Arc<EntireReader>),
+}
+
 pub struct Outbox {
     store: Arc<Store>,
     rules: Arc<dyn ReviewRules>,
-    remote: Arc<dyn ReviewRemote>,
+    remote: Transport,
     gate: Mutex<()>,
 }
 impl Outbox {
@@ -24,7 +30,15 @@ impl Outbox {
         Self {
             store,
             rules,
-            remote,
+            remote: Transport::Single(remote),
+            gate: Mutex::new(()),
+        }
+    }
+    pub(crate) fn entire(store: Arc<Store>, reader: Arc<EntireReader>) -> Self {
+        Self {
+            store,
+            rules: Arc::new(EntireRules),
+            remote: Transport::Entire(reader),
             gate: Mutex::new(()),
         }
     }
@@ -49,15 +63,7 @@ impl Outbox {
                 && matches!(x.state, OutboxState::UnknownOutcome | OutboxState::InFlight)
                 && same_target(&x.prepared.target, &p.target)
         }) {
-            return Err("this PR already has an operation whose result is unresolved".into());
-        }
-        let current = self.remote.current(&p.target)?;
-        if current != p.target || !current.open || current.pending_review {
-            entry.state = OutboxState::Rejected;
-            entry.diagnostic =
-                Some("The PR revision, repository, account, or pending-review state no longer matches the preview.".into());
-            self.store.transition(&entry, &*self.rules)?;
-            return Ok(entry);
+            return Err("this target already has an operation whose result is unresolved".into());
         }
         // Preview approval excludes later draft edits. Check the saved versions again before sending.
         let saved = self.store.drafts(&p.snapshot)?;
@@ -74,21 +80,32 @@ impl Outbox {
                 );
             }
         }
-        entry.baseline_review_ids = self
-            .remote
+        let remote = match &self.remote {
+            Transport::Entire(reader) => return reader.publish(&self.store, entry),
+            Transport::Single(remote) => remote,
+        };
+        let current = remote.current(&p.target)?;
+        if current != p.target || !current.open || current.pending_review {
+            entry.state = OutboxState::Rejected;
+            entry.diagnostic =
+                Some("The PR revision, repository, account, or pending-review state no longer matches the preview.".into());
+            self.store.transition(&entry, &*self.rules)?;
+            return Ok(entry);
+        }
+        entry.baseline_review_ids = remote
             .reviews(&p.target)?
             .iter()
             .map(|r| review_id(&p.target.provider, r))
             .collect::<Option<_>>()
             .ok_or("could not establish a valid review baseline")?;
         // The baseline lookup took time, so check the remote state again just before sending.
-        if self.remote.current(&p.target)? != p.target {
+        if remote.current(&p.target)? != p.target {
             return Err("the PR changed just before sending; no request was made".into());
         }
         entry.state = OutboxState::InFlight;
         self.store.transition(&entry, &*self.rules)?;
         // A failure after this point creates InFlight; on the next open, the database changes it to UnknownOutcome.
-        match self.remote.send(&p) {
+        match remote.send(&p) {
             SendOutcome::Rejected(code) => {
                 entry.state = OutboxState::Rejected;
                 entry.diagnostic = Some(format!(
@@ -108,17 +125,14 @@ impl Outbox {
                     {
                         false
                     }
-                    Some(id) => self
-                        .remote
-                        .comments(&p.target, id)
-                        .ok()
-                        .is_some_and(|comments| {
-                            matches_review(&p, &response, &comments, self.rules.marks_reviews())
-                        }),
+                    Some(id) => remote.comments(&p.target, id).ok().is_some_and(|comments| {
+                        matches_review(&p, &response, &comments, self.rules.marks_reviews())
+                    }),
                     None => false,
                 };
                 if verified
-                    && (!p.target.provider.is_github() || self.check_identity(&p.target).is_ok())
+                    && (!p.target.provider.is_github()
+                        || Self::check_identity(remote.as_ref(), &p.target).is_ok())
                 {
                     entry.state = OutboxState::Confirmed;
                     entry.diagnostic = None;
@@ -137,12 +151,16 @@ impl Outbox {
         if e.state != OutboxState::UnknownOutcome {
             return Ok(e);
         }
+        let remote = match &self.remote {
+            Transport::Entire(reader) => return reader.reconcile(&self.store, e),
+            Transport::Single(remote) => remote,
+        };
         let target = &e.prepared.target;
         if target.provider.is_github() && GithubKey::new(target).is_err() {
             return Err("reconciliation requires a verified pull request identity".into());
         }
-        self.check_identity(target)?;
-        let reviews = self.remote.reviews(&e.prepared.target)?;
+        Self::check_identity(remote.as_ref(), target)?;
+        let reviews = remote.reviews(&e.prepared.target)?;
         let mut matches = vec![];
         for r in reviews {
             let Some(id) = review_id(&target.provider, &r) else {
@@ -162,14 +180,14 @@ impl Outbox {
             if !matches_metadata(&e.prepared, &r, marked) {
                 continue;
             }
-            let comments = self.remote.comments(target, &id)?;
+            let comments = remote.comments(target, &id)?;
             if matches_review(&e.prepared, &r, &comments, marked) {
                 matches.push(id)
             }
         }
         if matches.len() == 1 {
             if target.provider.is_github() {
-                self.check_identity(target)?;
+                Self::check_identity(remote.as_ref(), target)?;
             }
             e.state = OutboxState::Confirmed;
             e.remote_id = matches.pop();
@@ -182,8 +200,8 @@ impl Outbox {
 
     // Bracket GitHub evidence reads: a slug can change hands between requests.
     // Neither a later revision nor closure invalidates evidence for the sent head.
-    fn check_identity(&self, target: &RemoteTarget) -> Result<()> {
-        let current = self.remote.current(target)?;
+    fn check_identity(remote: &dyn ReviewRemote, target: &RemoteTarget) -> Result<()> {
+        let current = remote.current(target)?;
         if current.account != target.account {
             return Err(
                 "reconciliation requires the account that originally sent this review".into(),
@@ -207,7 +225,7 @@ fn review_id(provider: &ProviderId, review: &Value) -> Option<String> {
 
 // An unresolved send follows repository renames and later revisions. Evidence
 // reads below still require the original GitHub route to match exactly.
-fn same_target(a: &RemoteTarget, b: &RemoteTarget) -> bool {
+pub(crate) fn same_target(a: &RemoteTarget, b: &RemoteTarget) -> bool {
     let (left, right) = (&a.repository, &b.repository);
     if a.provider != b.provider
         || a.account != b.account
