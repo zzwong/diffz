@@ -53,6 +53,8 @@ jobs:
           python3 -B scripts/tests/test_smoke_hosted_x11.py -v
           python3 -B scripts/tests/test_analyze_cargo_timings.py -v
           python3 scripts/tests/test_qualify_bazel_cache.py -v
+          python3 -B scripts/tests/test_shared_action_cache.py -v
+          python3 -B scripts/tests/test_benchmark_shared_cache.py -v
           python3 scripts/tests/test_prepare_ci_rust.py -v
           python3 scripts/tests/test_hosted_build_environment.py -v
           python3 scripts/tests/test_bootstrap_kache.py -v
