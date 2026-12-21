@@ -200,7 +200,9 @@ Diffz checks your account, the Change and its revisions before sending. If
 the head moved, choose **Refresh** and prepare a new preview. For findings,
 diffz starts a review at the displayed comparison base and head, checks the
 returned revision and batch limit, then saves the review ID before sending
-the batch. Approval uses a separate request with the expected head.
+the batch. Approval uses a separate request with the expected head. If
+Entire refuses an approval without reporting a head mismatch, check whether
+approvals are enabled for the Change.
 
 If the outbox shows **Result unknown**, choose **Reconcile**. This reads
 Entire without resending, even after a restart with publishing off. Diffz
@@ -278,6 +280,21 @@ The user's account and repository permissions govern reads, including private
 repositories. The published Git-data API requires a bearer with pull access;
 a public web page does not establish an anonymous API contract. Diffz uses the
 own-account workflow, which does not require registering an Entire plugin.
+
+### Review revisions and approvals
+
+Entire can reuse a code version created by a push. If the start response or
+a review snapshot returns `base_sha: null`, diffz reads
+`GET /api/v1/repos/{placement}/changes/{number}/reviews/{review_id}/diff`
+once per check, with a 32 MiB response limit. The code version ID, comparison
+base and head must all match. Diffz also checks the head on the original
+response and each snapshot page. If verification fails, diffz stops before
+sending findings or leaves an uncertain result unresolved.
+
+Diffz sends `approve` and accepts `approved` or `approve` in the response
+and approval history. The commit and message must match the preview. An
+HTTP 409 indicates a moved head only when the error code or type identifies
+`approval_head_mismatch`. Other conflicts can mean approvals are disabled.
 
 ### Diff and source context
 

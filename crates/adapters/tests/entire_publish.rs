@@ -93,6 +93,13 @@ impl Case {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     }
+    fn review_diff_reads(&self) -> usize {
+        fs::read_to_string(self.dir.path().join("calls.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("/reviews/rev_1/diff"))
+            .count()
+    }
     fn preview(&self, v: Verdict, summary: &str) -> PreparedReview {
         self.services
             .prepare(&self.snapshot.id, self.drafts.clone(), v, summary.into())
@@ -278,6 +285,60 @@ fn start_must_agree_with_preview_before_publication() {
     }
     c.assert_drafts(false);
 }
+
+const INVALID_REVISIONS: &[(&str, usize)] = &[
+    ("missing-base", 0),
+    ("null-base-bad-start-head", 0),
+    ("null-base-wrong-base_sha", 1),
+    ("null-base-wrong-head_sha", 1),
+    ("null-base-wrong-code_version_id", 1),
+    ("null-base-unavailable", 1),
+    ("null-base-malformed", 1),
+];
+
+#[test]
+fn start_with_null_base_requires_a_matching_review_diff_before_publishing() {
+    for &(scenario, reads) in INVALID_REVISIONS {
+        let c = Case::new(true);
+        let entry = c.send(scenario, Verdict::Comment);
+        assert_eq!(entry.state, OutboxState::Rejected, "{scenario}");
+        assert_eq!(c.review_diff_reads(), reads, "{scenario}");
+        assert_eq!(c.posts().len(), 1);
+        assert_eq!(c.posts()[0]["step"], "start");
+        c.assert_drafts(false);
+    }
+    let c = Case::new(true);
+    let entry = c.send("null-base-ok", Verdict::Comment);
+    assert_eq!(
+        entry.state,
+        OutboxState::Confirmed,
+        "{:?}",
+        entry.diagnostic
+    );
+    assert_eq!(c.review_diff_reads(), 1);
+    assert_eq!(c.posts().len(), 2);
+    assert_eq!(c.posts()[1]["step"], "publish");
+    c.assert_drafts(true);
+}
+
+#[test]
+fn reconcile_resolves_null_base_once_and_checks_every_page() {
+    let c = Case::new(true);
+    let e = c.send("publish-lost", Verdict::Comment);
+    assert_eq!(e.state, OutboxState::UnknownOutcome);
+    assert_eq!(c.review_diff_reads(), 0);
+    for &(scenario, reads) in INVALID_REVISIONS.iter().chain(&[("null-base-changed", 1)]) {
+        let before = c.review_diff_reads();
+        c.check(&e, scenario, OutboxState::UnknownOutcome);
+        assert_eq!(c.review_diff_reads() - before, reads, "{scenario}");
+        c.assert_drafts(false);
+    }
+    let before = c.review_diff_reads();
+    c.check(&e, "null-base-ok", OutboxState::Confirmed);
+    assert_eq!(c.review_diff_reads() - before, 1);
+    c.assert_drafts(true);
+}
+
 #[test]
 fn mutations_are_never_retried() {
     for scenario in [
@@ -369,6 +430,7 @@ fn approval_has_a_baseline_and_never_sends_findings() {
         ("ok", OutboxState::Confirmed),
         ("approve-409", OutboxState::Rejected),
         ("approve-lost", OutboxState::UnknownOutcome),
+        ("body-malformed", OutboxState::UnknownOutcome),
     ] {
         let c = Case::new(true);
         let e = c.send(scenario, Verdict::Approve);
@@ -392,6 +454,58 @@ fn approval_has_a_baseline_and_never_sends_findings() {
         c.assert_drafts(false);
     }
 }
+
+#[test]
+fn approval_receipts_must_match_the_requested_event_and_message() {
+    for (scenario, expected) in [
+        ("ok", OutboxState::Confirmed),
+        ("legacy-event", OutboxState::Confirmed),
+        ("wrong-event", OutboxState::UnknownOutcome),
+        ("body-different", OutboxState::UnknownOutcome),
+        ("body-absent", OutboxState::UnknownOutcome),
+    ] {
+        let c = Case::new(true);
+        let p = c.preview(Verdict::Approve, "Checked this revision.");
+        c.scenario(scenario);
+        let e = c.services.publish(p).unwrap();
+        assert_eq!(e.state, expected, "{scenario}");
+        assert_eq!(c.posts().len(), 1);
+        assert_eq!(c.posts()[0]["body"]["event"], "approve");
+        if expected == OutboxState::UnknownOutcome {
+            c.check(&e, scenario, OutboxState::UnknownOutcome);
+            c.check(&e, "legacy-event", OutboxState::Confirmed);
+        }
+    }
+}
+
+#[test]
+fn only_explicit_approval_head_conflicts_report_movement() {
+    for scenario in [
+        "approve-409",
+        "code-only",
+        "type-only",
+        "disabled",
+        "malformed-conflict",
+    ] {
+        let c = Case::new(true);
+        let e = c.send(scenario, Verdict::Approve);
+        assert_eq!(e.state, OutboxState::Rejected, "{scenario}");
+        let message = e.diagnostic.unwrap();
+        if matches!(scenario, "disabled" | "malformed-conflict") {
+            assert_eq!(
+                message,
+                "Entire refused the approval (HTTP 409). Approvals may be disabled or unavailable for this Change."
+            );
+        } else {
+            assert!(message.contains("head moved") && message.contains("Refresh"));
+        }
+        assert!(!message.contains("BODY TEXT"));
+        assert!(e.remote_id.is_none());
+        assert_eq!(c.posts().len(), 1);
+        c.assert_drafts(false);
+    }
+}
+
 #[test]
 fn crash_between_start_and_publish_never_confirms_an_empty_review() {
     let c = Case::new(true);

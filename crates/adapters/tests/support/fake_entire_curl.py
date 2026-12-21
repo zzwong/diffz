@@ -80,7 +80,29 @@ if method == "POST":
     if step == "approve":
         assert saved["baseline_review_ids"] == ["previous"]
         assert saved["phase"]["Approval"]["request"]["payload"] == raw
-        result = dict(ok=True, approval=dict(id="new", event="approve", commit_sha="b"*40))
+        assert body["event"] == "approve"
+        approval = dict(id="new", event="approved", commit_sha="b"*40, body=body.get("body"))
+        if scenario == "write-legacy-event":
+            approval["event"] = "approve"
+        if scenario == "write-wrong-event":
+            approval["event"] = "dismissed"
+        if scenario == "write-body-different":
+            approval["body"] = "A different message"
+        if scenario == "write-body-absent":
+            del approval["body"]
+        if scenario == "write-body-malformed":
+            approval["body"] = False
+        result = dict(ok=True, approval=approval)
+        if scenario in ("write-approve-409", "write-code-only", "write-type-only", "write-disabled"):
+            code = "conflict" if scenario == "write-disabled" else "approval_head_mismatch"
+            error = dict(status=409, title=BODY_TEXT, detail="Approvals gate is disabled" if code == "conflict" else BODY_TEXT)
+            if scenario != "write-type-only":
+                error["code"] = code
+            if scenario != "write-code-only":
+                error["type"] = "https://entire.com/errors/" + code
+            reply(json.dumps(error).encode(), 409, {"Content-Type": "application/problem+json"})
+        if scenario == "write-malformed-conflict":
+            reply(BODY_TEXT.encode(), 409)
     else:
         phase = saved["phase"]["Review"]
         assert phase["requests"][step + "_payload"] == raw
@@ -90,6 +112,12 @@ if method == "POST":
             assert body == dict(base_sha="c"*40, head_sha="b"*40)
             result = dict(body, review_id="rev_1", code_version_id="v1", repo_id=repo,
                           trail_id="01JEEEEEEEEEEEEEEEEEEEEEEE", limits=dict(max_comments_per_batch=100))
+            if scenario.startswith("write-null-base-"):
+                result["base_sha"] = None
+                if scenario == "write-null-base-bad-start-head":
+                    result["head_sha"] = "wrong"
+            if scenario == "write-missing-base":
+                del result["base_sha"]
             if scenario.startswith("write-bad-"):
                 field = scenario.removeprefix("write-bad-")
                 result[field] = "" if field in ("review_id", "code_version_id") else "wrong"

@@ -5,6 +5,7 @@ use crate::store::Store;
 use diffz_core::review::*;
 use serde::Serialize;
 use serde_json::value::to_raw_value;
+use std::cell::OnceCell;
 
 mod evidence;
 
@@ -201,10 +202,15 @@ impl EntireReader {
         let p = &e.prepared;
         match e.phase.as_ref().expect("validated phase") {
             OutboxPhase::Approval { request } => {
+                let frozen: Value = serde_json::from_str(&request.payload)
+                    .map_err(|_| Failure::Rejected("Invalid saved Entire approval.".into()))?;
                 let response = self.post(scope, "approvals", None, &request.payload)?;
                 let a = &response["approval"];
                 if response["ok"] == true
-                    && a["event"] == "approve"
+                    && matches!(a["event"].as_str(), Some("approved" | "approve"))
+                    && (a["body"].is_null() || a["body"].is_string())
+                    && a["body"].as_str().unwrap_or_default()
+                        == frozen["body"].as_str().unwrap_or_default()
                     && a["commit_sha"] == request.expected_head_sha
                     && let Some(id) = a["id"].as_str().filter(|id| opaque_id(id))
                     && !e.baseline_review_ids.iter().any(|old| old == id)
@@ -222,7 +228,18 @@ impl EntireReader {
                     Some(&requests.start_idempotency_key),
                     &requests.start_payload,
                 )?;
-                let started = validate_start(&response, p, scope)?;
+                let started = validate_start_metadata(&response, p, scope)?;
+                if !self.review_revision_matches(
+                    scope,
+                    &p.target,
+                    &started,
+                    &response,
+                    &OnceCell::new(),
+                ) {
+                    return Err(Failure::Rejected(
+                        "Could not verify the Entire review base and head. No findings were sent. Refresh before preparing another review.".into(),
+                    ));
+                }
                 let path = format!("reviews/{}/comments", started.review_id);
                 let next = OutboxPhase::Review {
                     requests: requests.clone(),
@@ -280,7 +297,18 @@ impl EntireReader {
             200 | 201 if status == 200 || path == "reviews" => {
                 serde_json::from_slice(&raw).map_err(|_| lost())
             }
-            409 if path == "approvals" => Err(Failure::Rejected(MOVED.into())),
+            409 if path == "approvals" => {
+                let moved = serde_json::from_slice::<Value>(&raw).is_ok_and(|problem| {
+                    problem["code"] == "approval_head_mismatch"
+                        || problem["type"] == "https://entire.com/errors/approval_head_mismatch"
+                });
+                let reason = if moved {
+                    MOVED
+                } else {
+                    "Entire refused the approval (HTTP 409). Approvals may be disabled or unavailable for this Change."
+                };
+                Err(Failure::Rejected(reason.into()))
+            }
             409 => Err(Failure::Rejected(
                 "Entire refused this review (HTTP 409). No findings were published. Refresh and review the Change.".into(),
             )),
@@ -294,17 +322,12 @@ impl EntireReader {
     }
 }
 
-fn validate_start(v: &Value, p: &PreparedReview, scope: &Scope) -> Attempt<StartedReview> {
+fn validate_start_metadata(v: &Value, p: &PreparedReview, scope: &Scope) -> Attempt<StartedReview> {
     let invalid = || {
         Failure::Rejected(
             "Entire returned a different or invalid review identity. No findings were sent.".into(),
         )
     };
-    if v["head_sha"] != p.target.head || v["base_sha"] != p.target.comparison_base {
-        return Err(Failure::Rejected(
-            "Entire started the review on a different base or head. Refresh before preparing another review.".into(),
-        ));
-    }
     if v["trail_id"] != scope.change || v["repo_id"] != scope.placement {
         return Err(invalid());
     }

@@ -93,7 +93,7 @@ impl EntireReader {
                 let body = frozen["body"].as_str().unwrap_or_default();
                 let mut matches = self.approval_rows(&scope)?.into_iter().filter(|a| {
                     !e.baseline_review_ids.contains(&a.id)
-                        && a.event == "approve"
+                        && matches!(a.event.as_str(), "approved" | "approve")
                         && a.commit_sha == request.expected_head_sha
                         && a.body.as_deref().unwrap_or_default() == body
                         && (a.author == p.target.account || Some(a.author.as_str()) == handle)
@@ -132,6 +132,53 @@ impl EntireReader {
         Ok(())
     }
 
+    // Only an explicit null permits resolving the base from the review diff.
+    // Cache that evidence for this review, but check every page's own pins.
+    pub(super) fn review_revision_matches(
+        &self,
+        scope: &Scope,
+        target: &RemoteTarget,
+        started: &StartedReview,
+        version: &Value,
+        diff_verified: &OnceCell<bool>,
+    ) -> bool {
+        if version["head_sha"] != target.head {
+            return false;
+        }
+        match version.get("base_sha") {
+            Some(Value::String(base)) => base == &target.comparison_base,
+            Some(Value::Null) => {
+                *diff_verified.get_or_init(|| self.review_diff_matches(scope, target, started))
+            }
+            _ => false,
+        }
+    }
+
+    // A push-created code version may have no stored base. Its review diff
+    // resolves the comparison. Ignore the patch itself and verify all pins.
+    fn review_diff_matches(
+        &self,
+        scope: &Scope,
+        target: &RemoteTarget,
+        started: &StartedReview,
+    ) -> bool {
+        #[derive(Deserialize)]
+        struct DiffPins {
+            code_version_id: String,
+            base_sha: String,
+            head_sha: String,
+        }
+        let path = format!("{}/reviews/{}/diff", scope.endpoint, started.review_id);
+        let Ok(raw) = self.evidence_page(scope, &path, MAX_RESPONSE) else {
+            return false;
+        };
+        serde_json::from_slice::<DiffPins>(&raw).is_ok_and(|diff| {
+            diff.code_version_id == started.code_version_id
+                && diff.head_sha == target.head
+                && diff.base_sha == target.comparison_base
+        })
+    }
+
     fn review_matches(
         &self,
         scope: &Scope,
@@ -152,6 +199,7 @@ impl EntireReader {
         let mut cursors = BTreeSet::new();
         let mut ids = BTreeSet::new();
         let mut remaining = MAX_REVIEW_BYTES;
+        let diff_verified = OnceCell::new();
         for _ in 0..MAX_PAGES {
             let mut params = vec![("stale", "any"), ("include_dismissed", "true")];
             if !cursor.is_empty() {
@@ -171,8 +219,7 @@ impl EntireReader {
                 || v["id"] != started.code_version_id
                 || v["trail_id"] != scope.change
                 || v["repo_id"] != scope.placement
-                || v["head_sha"] != p.target.head
-                || v["base_sha"] != p.target.comparison_base
+                || !self.review_revision_matches(scope, &p.target, started, v, &diff_verified)
                 || page
                     .pointer("/counts/total")
                     .is_some_and(|total| total != p.comments.len())

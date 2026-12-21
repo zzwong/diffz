@@ -440,6 +440,17 @@ if path == CHANGE_PATH + "/reviews/comments":
     findings.update(comments=[finding(1) if SCENARIO == "findings-duplicate" else finding(2)], event_cursor="43")
     response(findings)
 
+if path == CHANGE_PATH + "/reviews/rev_1/diff" and SCENARIO.startswith("write-null-base-"):
+    assert not query
+    if SCENARIO == "write-null-base-unavailable":
+        problem(503)
+    if SCENARIO == "write-null-base-malformed":
+        response(b"invalid JSON")
+    diff = dict(code_version_id="v1", base_sha=MERGE, head_sha=HEAD, diff="ignored")
+    if SCENARIO.startswith("write-null-base-wrong-"):
+        diff[SCENARIO.removeprefix("write-null-base-wrong-")] = "wrong"
+    response(diff)
+
 if path == CHANGE_PATH + "/reviews/rev_1" and SCENARIO.startswith("write-"):
     second = "cursor" in query
     if SCENARIO == "write-cap":
@@ -454,6 +465,14 @@ if path == CHANGE_PATH + "/reviews/rev_1" and SCENARIO.startswith("write-"):
     detail["review"].update(id="rev_1", trail_id=CHANGE, code_version_id="v1", actor_id="account_1",
                             summary=batch["summary"])
     detail["code_version"].update(id="v1", trail_id=CHANGE, repo_id=REPO, base_sha=MERGE, head_sha=HEAD)
+    if SCENARIO.startswith("write-null-base-"):
+        detail["code_version"]["base_sha"] = None
+        if second and SCENARIO == "write-null-base-changed":
+            detail["code_version"]["base_sha"] = "wrong"
+        if SCENARIO == "write-null-base-bad-start-head":
+            detail["code_version"]["head_sha"] = "wrong"
+    if SCENARIO == "write-missing-base":
+        del detail["code_version"]["base_sha"]
     items = [dict(c, id=f"item{i}", trail_id=CHANGE, review_id="rev_1", repo_id=REPO,
                   code_version_id="v1", actor_id="account_1") for i, c in enumerate(batch["comments"])]
     detail["counts"]["total"] = len(items)
@@ -633,10 +652,14 @@ if path == CHANGE_PATH + "/approvals":
     if query:
         die("approval history takes no query")
     if SCENARIO.startswith("write-"):
-        previous = dict(id="previous", author="reviewer", event="approve", commit_sha=HEAD)
+        previous = dict(id="previous", author="reviewer", event="approved", commit_sha=HEAD)
         rows = [previous]
         if (ROOT / "posts").exists() and SCENARIO != "write-baseline":
             current = dict(previous, id="new", author="other" if SCENARIO == "write-other" else "reviewer")
+            if SCENARIO == "write-legacy-event":
+                current["event"] = "approve"
+            if SCENARIO == "write-wrong-event":
+                current["event"] = "dismissed"
             sent = json.loads((ROOT / "posts").read_text().splitlines()[-1])["body"]
             if SCENARIO != "write-body-absent":
                 current["body"] = {"write-body-different": "Another approval",
@@ -651,9 +674,9 @@ if path == CHANGE_PATH + "/approvals":
         response({"approvals": None})
     history = template("approvals")
     history["approvals"] = [
-        {"id": "approval_1", "author": "bob", "event": "approve", "body": None,
+        {"id": "approval_1", "author": "bob", "event": "approved", "body": None,
          "commit_sha": "d" * 40, "created_at": "2026-11-07T09:00:00Z"},
-        {"id": "approval_2", "author": "alice", "event": "approve", "body": "Looks right",
+        {"id": "approval_2", "author": "alice", "event": "approved", "body": "Looks right",
          "commit_sha": HEAD, "created_at": "2026-11-08T10:15:00Z"},
         {"id": "approval_3", "author": "carol", "event": "request_changes", "body": "Keep the old name",
          "commit_sha": HEAD, "created_at": "2026-11-08T11:00:00Z"},
