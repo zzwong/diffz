@@ -417,8 +417,10 @@ Cases still **not qualified** live are:
   enabled.
 - Naturally expired tokens, revoked access mid-session, unavailable processing
   placements, retryable replica lag, and offline error wording (#408).
-- macOS desktop GUI sessions and Entire web UI commit/line URL forms (#180,
-  #182).
+- Local draft export on a live Entire review, macOS desktop GUI sessions, and
+  Entire web UI browser observations (human finding display, add-finding diff
+  controls, Timeline/Sessions views, and commit/file-line URL forms for #180
+  and #182).
 
 ### Tested with
 
