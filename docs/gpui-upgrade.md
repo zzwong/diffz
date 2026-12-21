@@ -16,11 +16,11 @@ Cargo uses the exact Git revision and vendored sources listed below.
 Diffz vendors separate per-application patch sets for each published standalone
 crate, matching the shared patch set in `zzwong/rex-ox` at `e95211a725834db96ffcd550e734eaf2f14dbb4a`.
 The Linux `x11-demand`, `activation`, and `x11-min-size` patches and all three
-renderer patches are byte-identical to that reference at `--fuzz=0`; the
-separate Wayland external-activation, detectable X11 repeat, and open-uri-result
-patches carry Diffz's remaining behavior on the 0.3.0 source. The AltGr patch
-ports the LevelThree text fix from that reference without its unrelated
-`last_key_*` keycode API. Drop `x11-min-size` once Diffz uses a GPUI release
+renderer patches replay without fuzz and match that reference byte for byte.
+The detectable X11 repeat and open-uri-result patches carry Diffz's own changes
+on the 0.3.0 source. The AltGr patch ports the LevelThree text fix from that
+reference without its unrelated `last_key_*` keycode API.
+Drop `x11-min-size` once Diffz uses a GPUI release
 containing `zed-industries/gpui#302`. The old `gpui-pre-macos` fork is dropped:
 the standalone 0.3.0 family and GPUI Kit 1.0.0 no longer require a separate
 macOS patch set for demand-driven frames or idle presentation.
@@ -31,6 +31,14 @@ propagates the policy to Base and retains it across theme changes.
 The pinned `PlatformWindow` trait exposes `supports_activation_token` and
 `activate_with_token`; the Wayland backend implements both. Startup tokens
 continue to be consumed by the first toplevel window.
+
+Diffz and Rex Ox share the core activation and Linux external-activation
+patches. Keep the handoff timeout in Diffz. On a capable window, a supplied
+token suppresses later generic activation even if it expires before use or
+submission fails. Without a token or protocol support, the window follows
+the usual activation path after the save wait. Submission alone cannot tell
+the application whether the compositor moved focus.
+
 Magnification is adapted to 0.3.0's per-window glyph cache and atlas-invalidation
 rules. Live raster eviction currently tracks glyphs, not SVG tiles, matching the
 previous fork. `ShapedGlyphs` keeps native glyph order and positions when bidi
@@ -69,7 +77,7 @@ revision); they are not vendored.
   (byte-identical to `rex-ox` `e95211a7`).
 - `gpui_platform_linux-0.3.0-activation.patch`: Wayland startup activation
   token lifetime handling and tests (byte-identical to `rex-ox` `e95211a7`).
-- `gpui_platform_linux-0.3.0-external-activation.patch`: Diffz's Wayland
+- `gpui_platform_linux-0.3.0-external-activation.patch`: Wayland
   `supports_activation_token`/`activate_with_token` submission path and tests.
 - `gpui_platform_linux-0.3.0-x11-repeat.patch`: XKB detectable auto-repeat,
   `KeymapNotify` held-key tracking, and repeat tests ported to 0.3.0.

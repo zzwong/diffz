@@ -2685,7 +2685,7 @@ mod external_activation_tests {
     use super::submit_external_activation;
 
     #[test]
-    fn external_submission_is_exact_and_once_without_a_diffz_size_limit() {
+    fn external_submission_preserves_the_entire_token_once() {
         let token = "opaque \n token".repeat(500);
         let expected = token.clone();
         let mut calls = 0;
