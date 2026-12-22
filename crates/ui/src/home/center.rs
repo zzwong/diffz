@@ -131,7 +131,7 @@ impl Workbench {
                         button("home-outbox-open", "Review", skin)
                             .on(ground)
                             .on_click(cx.listener(|a, _, w, c| {
-                                a.return_focus = w.focused(c);
+                                a.remember_panel_opener(w, c);
                                 a.set_panel(Panel::Outbox);
                                 a.panel_focus.focus(w, c);
                                 a.refresh_outbox(c);

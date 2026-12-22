@@ -148,6 +148,19 @@ impl Workbench {
         {
             return true;
         }
+        // The draft panel records its opener before dismissing a floating Files tree.
+        if direct {
+            self.open_draft_panel(
+                SourceSelection {
+                    start: point.clone(),
+                    end: point,
+                },
+                choices.pop(),
+                window,
+                cx,
+            );
+            return true;
+        }
         if self.files_peek.shown() {
             self.reset_files_peek();
         }
@@ -162,18 +175,6 @@ impl Workbench {
             choices.push(Target::Together(roots));
         }
         self.return_focus = Some(self.diff_focus.clone());
-        if direct {
-            self.open_draft_panel(
-                SourceSelection {
-                    start: point.clone(),
-                    end: point,
-                },
-                choices.pop(),
-                window,
-                cx,
-            );
-            return true;
-        }
         let report = match choices.as_slice() {
             [Target::Report(i)] => Some(*i),
             _ => None,

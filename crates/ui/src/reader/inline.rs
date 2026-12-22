@@ -1,6 +1,9 @@
 use super::*;
 use crate::{
-    design::{ROW_HEIGHT_TWO_LINE, Role as Ty, TypeStyle, disclosure},
+    design::{
+        ICON_SIZE_SMALL, ROW_HEIGHT_TWO_LINE, Role as Ty, SPACE_6, TypeStyle, disclosure,
+        review_author, review_frame,
+    },
     theme::Ink,
     viewport::InlineReview,
 };
@@ -43,7 +46,7 @@ impl InlineFocus {
                 controls.header.focus(window, cx);
             }
             let bounds = review.bounds;
-            let mut element = card(review, &controls, owner.clone(), skin);
+            let mut element = card(review, &controls, owner.clone(), skin, window);
             element.layout_as_root(
                 size(bounds.size.width.into(), bounds.size.height.into()),
                 window,
@@ -70,16 +73,25 @@ fn card(
     controls: &Controls,
     owner: WeakEntity<Workbench>,
     skin: Skin,
+    window: &Window,
 ) -> AnyElement {
     let InlineReview {
         point,
+        author,
         title,
+        reply_author,
         detail,
         expanded,
         bounds,
     } = review;
     let key = format!("inline-{:?}-{}", point.side, point.line);
+    let column = crate::design::review_author_width(
+        author.iter().chain(reply_author.iter()),
+        bounds.size.width,
+        window,
+    );
     let header = disclosure(key.clone(), title, expanded, skin)
+        .review_header(author.map(|name| (name, column)))
         .focus_handle(&controls.header)
         .on_toggle({
             let owner = owner.clone();
@@ -99,18 +111,20 @@ fn card(
         .v_flex()
         .w(bounds.size.width)
         .h(bounds.size.height)
-        .bg(skin.surface)
         .overflow_hidden()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .debug_selector(move || key.clone())
-        .child(header)
-        .when(expanded, |d| {
+        .child(review_frame(skin).child(header).when(expanded, |d| {
             d.child(
                 div()
                     .h_flex()
                     .h(ROW_HEIGHT_TWO_LINE)
-                    .px(SPACE_12)
-                    .gap(SPACE_8)
+                    .pl(SPACE_8 + ICON_SIZE_SMALL + SPACE_6)
+                    .pr(SPACE_8)
+                    .gap(SPACE_6)
+                    .when_some(reply_author, |d, author| {
+                        d.child(review_author(author, column, skin))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -128,6 +142,10 @@ fn card(
                             "Open",
                             skin,
                         )
+                        .a11y_label(format!(
+                            "Open review · {}",
+                            point.side.span(point.line, point.line)
+                        ))
                         .focus_handle(&controls.open)
                         .on(Ground::Surface)
                         .style(ButtonStyle::Quiet)
@@ -146,6 +164,6 @@ fn card(
                         }),
                     ),
             )
-        })
+        }))
         .into_any_element()
 }

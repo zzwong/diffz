@@ -107,12 +107,16 @@ enum Preview {
     Finding(usize),
 }
 
+#[derive(Clone)]
+struct Summary {
+    author: Option<SharedString>,
+    title: SharedString,
+    reply_author: Option<SharedString>,
+    detail: SharedString,
+}
+
 impl Preview {
-    fn text(
-        &self,
-        snapshot: &Snapshot,
-        annotations: &[Annotation],
-    ) -> (SharedString, SharedString) {
+    fn text(&self, snapshot: &Snapshot, annotations: &[Annotation]) -> Summary {
         match self {
             Self::Thread(root, last) => {
                 let first = &snapshot.comments[*root];
@@ -121,7 +125,12 @@ impl Preview {
                     review_summary(&first.body, 100).unwrap_or_else(|| "Review thread".into());
                 let body = review_summary(&reply.body, 260)
                     .unwrap_or_else(|| "Open thread to read the message".into());
-                (title.into(), format!("{} · {body}", reply.author).into())
+                Summary {
+                    author: Some(first.author.clone().into()),
+                    title: title.into(),
+                    reply_author: (root != last).then(|| reply.author.clone().into()),
+                    detail: body.into(),
+                }
             }
             Self::Finding(index) => {
                 let finding = &annotations[*index];
@@ -131,10 +140,12 @@ impl Preview {
                     .as_deref()
                     .and_then(|text| review_summary(text, 260))
                     .unwrap_or_else(|| crate::review_panels::preview(&finding.title, 260));
-                (
-                    format!("{} · {title}", severity_label(finding.severity)).into(),
-                    detail.into(),
-                )
+                Summary {
+                    author: None,
+                    title: format!("{} · {title}", severity_label(finding.severity)).into(),
+                    reply_author: None,
+                    detail: detail.into(),
+                }
             }
         }
     }
@@ -142,7 +153,9 @@ impl Preview {
 
 pub(crate) struct InlineReview {
     pub point: SourcePoint,
+    pub author: Option<SharedString>,
     pub title: SharedString,
+    pub reply_author: Option<SharedString>,
     pub detail: SharedString,
     pub expanded: bool,
     pub bounds: Bounds<Pixels>,
@@ -181,7 +194,7 @@ pub(crate) struct MarkerIndex {
     positions: HashMap<Source, Position>,
     stops: Vec<Stop>,
     previews: HashMap<Position, (Source, Preview)>,
-    summaries: HashMap<Position, (SharedString, SharedString)>,
+    summaries: HashMap<Position, Summary>,
     expanded: HashSet<Source>,
 }
 
@@ -300,12 +313,7 @@ impl MarkerIndex {
     }
 
     fn card_height(&self, source: Source) -> Pixels {
-        use crate::design::{ROW_HEIGHT, ROW_HEIGHT_TWO_LINE};
-        if self.expanded.contains(&source) {
-            ROW_HEIGHT + ROW_HEIGHT_TWO_LINE
-        } else {
-            ROW_HEIGHT
-        }
+        crate::design::review_height(self.expanded.contains(&source))
     }
 
     fn get(&self, position: Position) -> Option<&Stop> {
@@ -522,20 +530,30 @@ impl Viewport {
                 let stop = self.markers.get(position).unwrap();
                 let count = stop.tally.marker().count;
                 let multiple = (count > 1).then(|| stop.tally.describe());
-                let (headline, detail) = self
+                let Summary {
+                    mut title,
+                    mut detail,
+                    mut author,
+                    mut reply_author,
+                } = self
                     .markers
                     .summaries
                     .entry(position)
                     .or_insert_with(|| summary.text(&self.snapshot, annotations))
                     .clone();
-                let (title, detail) = if let Some(description) = multiple {
-                    (
-                        description.into(),
-                        format!("Showing 1 of {count} · {detail}").into(),
-                    )
-                } else {
-                    (headline, detail)
-                };
+                let expanded = self.markers.expanded.contains(source);
+                if let Some(description) = multiple {
+                    title = description.into();
+                    let by = reply_author
+                        .take()
+                        .or(author.take())
+                        .map(|name| format!("{name} · "))
+                        .unwrap_or_default();
+                    detail = format!("Showing 1 of {count} · {by}{detail}").into();
+                } else if expanded && author.is_some() && reply_author.is_none() {
+                    // A lone comment moves to the two-line area instead of repeating itself.
+                    title = "Comment".into();
+                }
                 let title = if self.split {
                     format!("{} · {title}", source.0.span(source.1, source.1)).into()
                 } else {
@@ -543,9 +561,11 @@ impl Viewport {
                 };
                 cards.push(InlineReview {
                     point: self.point_at(*source),
+                    author,
                     title,
+                    reply_author,
                     detail,
-                    expanded: self.markers.expanded.contains(source),
+                    expanded,
                     bounds,
                 });
             }

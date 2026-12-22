@@ -171,6 +171,7 @@ impl ButtonStyle {
 /// Where a disabled control says why.
 #[derive(Clone)]
 enum ReasonAt {
+    Tooltip,
     Below,
     Beside,
     Elsewhere(ReasonHandler),
@@ -424,6 +425,12 @@ impl Button {
         self
     }
 
+    pub(crate) fn reason_in_tooltip(mut self) -> Self {
+        self.tooltip = self.disabled.clone();
+        self.reason = ReasonAt::Tooltip;
+        self
+    }
+
     /// Puts a disabled button's reason beside it instead of under it.
     pub fn reason_beside(mut self) -> Self {
         self.reason = ReasonAt::Beside;
@@ -583,6 +590,11 @@ impl RenderOnce for Button {
             if on_click.is_some() || copies.is_some() {
                 control = control.map(|el| {
                     el.on_click(move |event, window, cx| {
+                        // Two quick presses belong to the button. A title bar
+                        // ancestor would otherwise also maximize the window.
+                        if event.click_count() == 2 {
+                            cx.stop_propagation();
+                        }
                         if let (Some(text), Some(feedback)) = (&copies, &feedback) {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                             feedback.update(cx, |f, cx| f.copied(cx));
@@ -598,6 +610,7 @@ impl RenderOnce for Button {
             return control.observed();
         };
         match self.reason {
+            ReasonAt::Tooltip => control.observed(),
             ReasonAt::Below => div()
                 .flex()
                 .flex_col()
@@ -1897,6 +1910,43 @@ impl RenderOnce for SizeGrid {
     }
 }
 
+/// Reserve the same name column in both states so expanding a thread
+/// does not move the question. Leave most of a narrow row for the message.
+pub(crate) fn review_author_width<'a>(
+    names: impl Iterator<Item = &'a SharedString>,
+    width: Pixels,
+    window: &Window,
+) -> Pixels {
+    let role = Ty::CaptionStrong;
+    let limit = (width * 0.25).min(px(144.));
+    names
+        .map(|name| {
+            let mut run =
+                crate::native_text::run(name.len(), crate::theme::ui_font(), transparent_black());
+            run.font.weight = role.weight();
+            window
+                .text_system()
+                .layout_line(name, px(role.size()), &[run], None)
+                .width
+                .ceil()
+        })
+        .max()
+        .unwrap_or_default()
+        .min(limit)
+}
+
+pub(crate) fn review_author(author: SharedString, width: Pixels, skin: Skin) -> Div {
+    div()
+        .w(width)
+        .flex_shrink_0()
+        .ty(Ty::CaptionStrong)
+        .text_color(skin.ink(Ink::Muted, skin.surface))
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(author)
+}
+
 /// A heading or row that opens and closes what follows it. Left closes, Right opens, and
 /// Enter or Space switches.
 #[derive(IntoElement)]
@@ -1905,6 +1955,8 @@ pub struct Disclosure {
     label: SharedString,
     expanded: bool,
     panel_item: bool,
+    framed: bool,
+    author: Option<(SharedString, Pixels)>,
     count: Option<usize>,
     skin: Skin,
     ground: Ground,
@@ -1924,6 +1976,8 @@ pub fn disclosure(
         label: label.into(),
         expanded,
         panel_item: false,
+        framed: false,
+        author: None,
         count: None,
         skin,
         ground: Ground::Surface,
@@ -1943,6 +1997,14 @@ pub fn disclosure_key(key: &str, expanded: bool) -> Option<bool> {
 }
 
 impl Disclosure {
+    /// Inside a review frame the header shares its top corners with the frame.
+    /// A reply meets the header at a straight edge, including during hover.
+    pub(crate) fn review_header(mut self, author: Option<(SharedString, Pixels)>) -> Self {
+        self.framed = true;
+        self.author = author;
+        self
+    }
+
     /// Leave Left and Right to the panel. Let a click take focus so folding a
     /// section with a focused child does not leave the panel without focus.
     pub fn panel_item(mut self) -> Self {
@@ -1989,9 +2051,10 @@ impl Disclosure {
         div()
             .id(self.id.clone())
             .role(Role::Button)
-            .aria_label(match self.count {
-                Some(n) => format!("{}, {n}", self.label).into(),
-                None => self.label.clone(),
+            .aria_label(match (&self.author, self.count) {
+                (Some((author, _)), _) => format!("{author} · {}", self.label).into(),
+                (_, Some(n)) => format!("{}, {n}", self.label).into(),
+                _ => self.label.clone(),
             })
             .aria_expanded(self.expanded)
             .group("disclosure")
@@ -2000,7 +2063,8 @@ impl Disclosure {
             .flex()
             .items_center()
             .gap(SPACE_6)
-            .rounded(RADIUS_MD)
+            .rounded_t(RADIUS_MD)
+            .when(!self.framed || !self.expanded, |d| d.rounded_b(RADIUS_MD))
             .bg(fill)
             .hover(move |s| s.bg(hover))
             .child(icon_el(
@@ -2012,11 +2076,18 @@ impl Disclosure {
                 ICON_SIZE_SMALL,
                 muted,
             ))
+            .when_some(self.author.clone(), |d, (author, width)| {
+                d.child(
+                    review_author(author, width, skin).group_hover("disclosure", move |s| {
+                        s.text_color(skin.ink(Ink::Muted, hover))
+                    }),
+                )
+            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .ty(Ty::Heading)
+                    .ty(if self.framed { Ty::Body } else { Ty::Heading })
                     .text_color(text)
                     .group_hover("disclosure", move |s| {
                         s.text_color(skin.ink(Ink::Text, hover))

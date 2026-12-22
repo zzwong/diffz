@@ -164,6 +164,8 @@ fn restoring_wrapped_disclosures_keeps_the_visible_attachments_and_reads(cx: &mu
         }
         let blobs = Arc::new(Blobs::default());
         let (app, v) = open(cx, &body, blobs.clone());
+        v.simulate_resize(size(px(900.), px(560.)));
+        settle(v);
         v.update(first_picture);
         for i in 0..3usize {
             v.update(|w, cx| {

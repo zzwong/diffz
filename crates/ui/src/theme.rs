@@ -83,6 +83,16 @@ const FAINT_STEP: f32 = 0.1;
 const FAINT_MAX_STEPS: u32 = 4;
 
 impl Skin {
+    /// Recess the navigation rail behind the dark reader. Recompute its
+    /// control fills and text contrast against the same opaque surface.
+    pub(crate) fn reader_rail(mut self) -> Self {
+        if self.dark {
+            self.spec.surface = Rgb::composite(self.spec.base, Rgb(0, 0, 0), 0.25);
+            self.surface = c(self.spec.surface);
+        }
+        self
+    }
+
     fn ground_rgb(self, ground: Ground) -> Rgb {
         match ground {
             Ground::Base => self.spec.base,

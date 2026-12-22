@@ -80,8 +80,8 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
                 assert_eq!(pair.size.width, *pair_width.get_or_insert(pair.size.width));
                 if title == range {
                     let prefix = cx.debug_bounds("revision-prefix").unwrap();
-                    assert!(prefix.size.width > px(0.));
-                    assert!(pair.left() - prefix.right() >= crate::design::SPACE_4);
+                    assert!(prefix.size.width >= px(120.));
+                    assert!(prefix.bottom() <= pair.top());
                 }
             } else {
                 assert!(pair.is_none(), "ordinary title: {title} ({origin})");
@@ -153,12 +153,11 @@ fn check_long_author(cx: &mut TestAppContext, provider: ProviderId) {
                     // Keep a usable hover target even when the title also truncates.
                     assert!(byline.bounds().size.width >= crate::design::CONTROL_HEIGHT);
                     assert!(
-                        title.visible() && title.bounds().size.width >= byline.bounds().size.width,
-                        "{width} with {decision:?}: {:?} beside {:?}",
-                        title.bounds(),
-                        byline.bounds()
+                        title.visible() && title.bounds().size.width >= px(120.),
+                        "{width} with {decision:?}: {:?}",
+                        title.bounds()
                     );
-                    let mut edge = px(0.);
+                    let mut placed = Vec::new();
                     for id in [
                         Some("reader-home"),
                         Some("files"),
@@ -183,10 +182,20 @@ fn check_long_author(cx: &mut TestAppContext, provider: ProviderId) {
                             _ => item.bounds(),
                         };
                         assert!(
-                            item.visible() && bounds.left() >= edge && bounds.right() <= px(width),
+                            item.visible()
+                                && bounds.left() >= px(0.)
+                                && bounds.right() <= px(width)
+                                && bounds.bottom() <= px(height),
                             "{id} at {width} with {decision:?}: {bounds:?}"
                         );
-                        edge = bounds.right();
+                        for (other, prior) in &placed {
+                            let overlap = bounds.intersect(prior);
+                            assert!(
+                                overlap.size.width <= px(0.) || overlap.size.height <= px(0.),
+                                "{id} {bounds:?} overlaps {other} {prior:?}"
+                            );
+                        }
+                        placed.push((id, bounds));
                     }
                 });
             }
@@ -200,6 +209,7 @@ fn a_short_byline_keeps_its_width_and_no_byline_leaves_no_gap(cx: &mut TestAppCo
     let mut natural = None;
     for (width, height) in [(1360., 900.), (900., 620.), (780., 520.)] {
         cx.simulate_resize(size(px(width), px(height)));
+        let mut with_author = None;
         for author in [Some("Ada"), None] {
             cx.update(|window, cx| {
                 view.update(cx, |app, cx| {
@@ -211,7 +221,7 @@ fn a_short_byline_keeps_its_width_and_no_byline_leaves_no_gap(cx: &mut TestAppCo
                 });
                 window.render_frame(cx);
                 let title = window.find("review-title").bounds();
-                let end = window.find("review-counts").bounds().left() - crate::design::SPACE_8;
+
                 if author.is_some() {
                     let byline = window.find("review-author");
                     assert_eq!(byline.label(), Some("by Ada"));
@@ -219,11 +229,11 @@ fn a_short_byline_keeps_its_width_and_no_byline_leaves_no_gap(cx: &mut TestAppCo
                         byline.bounds().size.width,
                         *natural.get_or_insert(byline.bounds().size.width)
                     );
-                    assert!(title.right() < byline.bounds().left());
-                    assert_eq!(byline.bounds().right(), end);
+                    assert!(title.bottom() < byline.bounds().top());
+                    with_author = Some(title);
                 } else {
                     assert!(window.try_find("review-author").is_none());
-                    assert_eq!(title.right(), end);
+                    assert_eq!(Some(title), with_author);
                 }
             });
         }
@@ -297,30 +307,23 @@ fn byline_tip(cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui_kit::test]
-fn the_byline_tip_does_not_pass_a_press_through_to_close(cx: &mut TestAppContext) {
+fn the_byline_tip_does_not_pass_a_press_through_to_the_file_filter(cx: &mut TestAppContext) {
     let (view, cx) = byline_review(cx);
-    let pointer = cx.update(|w, _| {
-        // Keep the card just inside the right edge so it opens over Close
-        // regardless of the platform's title bar inset.
-        let mut point = w.find("review-author").bounds().center();
-        point.x = w.viewport_size().width - crate::design::ANCHORED_MAX_WIDTH - px(2.);
-        point
-    });
+    let pointer = cx.update(|w, _| w.find("review-author").bounds().center());
     cx.simulate_mouse_move(pointer, None, Default::default());
     assert!(byline_tip(cx));
-    let close = cx.update(|w, _| {
-        let close = w.find("close").bounds().center();
+    let target = cx.update(|w, _| {
+        let target = w.find("filter-reviewed").bounds().center();
         let author = "W".repeat(96);
         let text = gpui_kit::base::test_support::texts(w);
         let card = text.iter().find(|t| t.text() == author).unwrap().bounds();
-        assert!(card.contains(&close), "{card:?} vs {close:?}");
-        close
+        assert!(card.contains(&target), "{card:?} vs {target:?}");
+        target
     });
-    // No intervening move to dismiss the tip before the press.
-    for visible in [true, false] {
-        cx.simulate_mouse_down(close, MouseButton::Left, Default::default());
-        cx.simulate_mouse_up(close, MouseButton::Left, Default::default());
-        cx.update(|_, cx| assert_eq!(view.read(cx).inspector_visible, visible));
+    for hidden in [false, true] {
+        cx.simulate_mouse_down(target, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(target, MouseButton::Left, Default::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).browser.hide_reviewed, hidden));
     }
 }
 
@@ -408,7 +411,7 @@ fn the_byline_retires_visible_and_pending_tips_when_the_toolbar_reflows(cx: &mut
     cx.simulate_resize(size(px(900.), px(620.)));
     // Resize the file tree: a simulated window resize resets the test pointer to (0, 0).
     for visible in [true, false] {
-        for width in [342., 282.] {
+        for width in [402., 282.] {
             let pointer = cx.update(|w, cx| {
                 w.render_frame(cx);
                 w.find("review-author").bounds().center()
@@ -436,7 +439,7 @@ fn the_byline_retires_visible_and_pending_tips_when_the_toolbar_reflows(cx: &mut
 }
 
 #[gpui_kit::test]
-fn the_reader_keeps_the_path_progress_and_overview_inside_the_toolbar(cx: &mut TestAppContext) {
+fn the_reader_keeps_file_actions_in_the_toolbar_and_progress_in_the_tree(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     for (width, tree, panel) in [
         (900., 405., 280.),
@@ -466,31 +469,35 @@ fn the_reader_keeps_the_path_progress_and_overview_inside_the_toolbar(cx: &mut T
             let toolbar = cx.debug_bounds("toolbar").unwrap();
             let name = cx.debug_bounds("toolbar-path").unwrap();
             let progress = cx.debug_bounds("review-progress").unwrap();
-            let overview = cx.debug_bounds("toolbar-overview").unwrap();
+            let (overview, mark, review) = cx.update(|w, _| {
+                (
+                    w.find("notes").bounds(),
+                    w.find("mark-reviewed").bounds(),
+                    w.find("preview").bounds(),
+                )
+            });
             let filename = cx.debug_bounds("toolbar-name").unwrap();
             assert!(
                 filename.size.width >= px(50.) && filename.right() <= name.right(),
                 "{width} {path}: {filename:?}"
             );
             assert!(
-                name.size.width >= px(76.) && name.left() >= toolbar.left(),
+                name.size.width >= px(if path.contains('/') { 76. } else { 50. })
+                    && name.left() >= toolbar.left(),
                 "{width} {path}: {name:?}"
             );
-            assert!(name.right() < progress.left() && progress.size.width > px(40.));
-            assert!(progress.right() <= toolbar.right());
-            assert!(
-                overview.size.width > px(50.)
-                    && overview.right() <= toolbar.right()
-                    && overview.bottom() <= toolbar.bottom(),
-                "{width} {path}: {toolbar:?} {overview:?}"
-            );
+            assert!(name.right() < mark.left() && mark.right() <= toolbar.right());
+            assert!(review.left() >= toolbar.left() && review.right() <= toolbar.right());
+            assert!(review.bottom() <= toolbar.bottom());
+            assert!(progress.size.width > px(40.) && progress.right() < toolbar.left());
+            assert!(overview.right() <= toolbar.left() && overview.bottom() <= progress.top());
             if width < 1100. {
                 let overlay = cx.debug_bounds("inspector-overlay").unwrap();
                 assert!(overlay.top() >= toolbar.bottom());
                 assert_eq!(overlay.size.width, px(panel));
             } else {
                 assert!(cx.debug_bounds("inspector-overlay").is_none());
-                assert!(toolbar.right() <= px(width - 280.));
+                assert!(toolbar.right() <= px(width));
             }
         }
     }

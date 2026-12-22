@@ -436,10 +436,9 @@ state directory and opens no review.
 - `glyphs.rs`: `with_arrows`, text in which each "→" is drawn as the arrow icon, and
   `arrow`, the icon alone. Use it for any name or title built as text that can
   hold an arrow. `review_title` keeps ordinary arrows in the text. A local
-  Git comparison gives the revision pair space before the path and ref
-  names. Older saved comparisons identify the pair by the two object IDs
-  in the Git origin. A gap separates the pair from a path that contains
-  an arrow. Both revisions take their natural widths. If the pair alone is
+  Git comparison shows the path and ref names above the revision pair in
+  Files. Older saved comparisons identify the pair by the two object IDs
+  in the Git origin. Both revisions take their natural widths. If the pair is
   too wide, each end drops text from the left and the arrow stays between
   them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its
@@ -971,10 +970,12 @@ and a new kind of list copies it.
 ## Review scope
 
 GitHub pull requests and local Git comparisons have a Quiet **Everything…**
-button in the title bar. When badges and counts crowd the title and author,
-the button reads **All…** and Home and Open use their icons. In the diff,
-S opens Review Scope even on other sources, where the picker explains why
-the choices are unavailable.
+button under the review title in the Files sidebar. It reads **All…** in a
+narrow sidebar. **Mark Reviewed** and **Review** stay in the reader toolbar.
+When the sidebar is hidden, file navigation and progress sit below the diff.
+**Files** opens the same transient tree as hovering over the sidebar toggle.
+In the diff, S opens Review Scope even on other sources, where the picker
+explains why the choices are unavailable.
 
 The picker uses the same modal and arrow-driven rows as the command
 palette. Everything stays available. A disabled row explains why the other

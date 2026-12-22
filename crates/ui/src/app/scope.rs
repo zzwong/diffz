@@ -308,7 +308,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        self.return_focus = window.focused(cx);
+        self.remember_panel_opener(window, cx);
         self.set_panel(Panel::Scope);
         self.scope.installed = Arc::downgrade(&self.active.as_ref().unwrap().snapshot);
         self.panel_focus.focus(window, cx);

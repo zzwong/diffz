@@ -553,7 +553,7 @@ fn diff_keys_reenter_results_only_on_navigation_after_finishing_a_filter(cx: &mu
 
 #[gpui_kit::test]
 fn the_last_mark_retires_the_hovered_action(cx: &mut TestAppContext) {
-    use gpui_kit::{point, px, size};
+    use gpui_kit::{px, size, test::TestWindowExt};
     let (view, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(900.), px(620.)));
     cx.update(|window, cx| {
@@ -565,8 +565,7 @@ fn the_last_mark_retires_the_hovered_action(cx: &mut TestAppContext) {
         });
         window.render_frame(cx);
     });
-    let progress = cx.debug_bounds("review-progress").unwrap();
-    let pointer = point(progress.right() + px(48.), progress.center().y);
+    let pointer = cx.update(|w, _| w.find("mark-reviewed").bounds().center());
     let mark = "tooltip-Mark reviewed and go to the next unreviewed file";
     let undo = "tooltip-Mark this file unreviewed";
     for (current, stale, count) in [(mark, undo, 1), (undo, mark, 0)] {
@@ -779,5 +778,292 @@ fn shift_file_keys_follow_brackets_only_in_the_diff(cx: &mut TestAppContext) {
                 app.command(Command::Cancel, window, cx);
             })
         });
+    }
+}
+
+#[gpui_kit::test]
+fn hiding_files_keeps_review_actions_anchored_and_navigation_uses_the_filtered_list(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{px, size};
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1160.), px(760.)));
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            install(app, c);
+            app.diff_focus.focus(w, c);
+        });
+        w.render_frame(c);
+        let actions =
+            |w: &gpui_kit::Window| ["mark-reviewed", "preview"].map(|id| w.find(id).bounds());
+        let pinned = actions(w);
+        assert!(w.try_find("file-navigation").is_none());
+        w.click("files", c);
+        w.render_frame(c);
+        assert_eq!(actions(w), pinned);
+        let dock = w.find("file-navigation").bounds();
+        assert!(dock.contains(&w.find("next-file").bounds().center()));
+        assert!(dock.contains(&w.find("review-progress").bounds().center()));
+        assert!(pinned.iter().all(|b| b.bottom() < dock.top()));
+        w.click("next-file", c);
+        assert_eq!(selected(view.read(c)), "b.rs");
+        w.click("previous-file", c);
+        assert_eq!(selected(view.read(c)), "a.rs");
+        w.click("mark-reviewed", c);
+        assert_eq!(view.read(c).active.as_ref().unwrap().progress, (1, 4));
+        assert_eq!(selected(view.read(c)), "b.rs");
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(view.read(c).files_peek.shown());
+        assert!(!view.read(c).files_visible);
+        w.click("filter-reviewed", c);
+        assert_eq!(view.read(c).tree().visible_files.len(), 3);
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(!view.read(c).files_peek.shown());
+        w.click("next-file", c);
+        assert_eq!(selected(view.read(c)), "c.rs");
+        w.click("previous-file", c);
+        assert_eq!(selected(view.read(c)), "b.rs");
+        w.click("files", c);
+        assert!(view.read(c).files_visible);
+    });
+}
+
+mod reader_controls {
+    use super::*;
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent, VisualTestContext, px, size};
+
+    fn open(
+        cx: &mut TestAppContext,
+        files: bool,
+    ) -> (gpui_kit::Entity<Workbench>, &mut VisualTestContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(1160.), px(760.)));
+        cx.update(|w, c| {
+            view.update(c, |app, c| {
+                install(app, c);
+                app.files_visible = files;
+                app.diff_focus.focus(w, c);
+            });
+            w.render_frame(c);
+        });
+        (view, cx)
+    }
+
+    /// Tab to Files and press Enter, like a keyboard user.
+    fn keyboard_open(
+        view: &gpui_kit::Entity<Workbench>,
+        w: &mut gpui_kit::Window,
+        c: &mut gpui_kit::App,
+    ) {
+        w.press("tab", c);
+        w.render_frame(c);
+        w.press("enter", c);
+        w.render_frame(c);
+        assert!(view.read(c).files_peek.shown());
+    }
+
+    #[gpui_kit::test]
+    fn double_click_marks_two_files_without_zooming(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, true);
+        let at = cx.update(|w, _| w.find("mark-reviewed").bounds().center());
+        for n in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count: n,
+                ..Default::default()
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at,
+                button: MouseButton::Left,
+                click_count: n,
+                ..Default::default()
+            });
+            cx.update(|w, c| {
+                w.render_frame(c);
+                assert_eq!(view.read(c).active.as_ref().unwrap().progress, (n, 4));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_keyboard_picker(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, false);
+        cx.update(|w, c| {
+            keyboard_open(&view, w, c);
+            w.render_frame(c);
+            assert!(view.read(c).files_peek.shown());
+            assert!(view.read(c).browser.focus.is_focused(w));
+            w.press("escape", c);
+            w.render_frame(c);
+            assert!(!view.read(c).files_peek.shown());
+            assert!(view.read(c).diff_focus.is_focused(w));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn escape_from_home_returns_to_the_reader_after_opening_files(cx: &mut TestAppContext) {
+        cx.update(commands::bind);
+        let (view, cx) = open(cx, false);
+        for via_palette in [false, true] {
+            cx.update(|w, c| keyboard_open(&view, w, c));
+            if via_palette {
+                cx.dispatch_action(commands::Palette);
+                cx.simulate_input("go to home");
+                cx.simulate_keystrokes("enter");
+            } else {
+                cx.dispatch_action(commands::Home);
+            }
+            cx.update(|w, c| {
+                w.render_frame(c);
+                assert!(view.read(c).showing_home);
+                assert!(!view.read(c).files_peek.shown());
+                w.press("escape", c);
+                w.render_frame(c);
+                assert!(!view.read(c).showing_home);
+                assert!(view.read(c).diff_focus.is_focused(w));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn hovering_files_keeps_the_find_field_as_the_panel_opener(cx: &mut TestAppContext) {
+        cx.update(commands::bind);
+        let (view, cx) = open(cx, false);
+        cx.update(|w, c| {
+            view.update(c, |app, c| {
+                app.command(Command::Find, w, c);
+                app.files_peek.hover_button(true, false);
+            });
+            w.render_frame(c);
+            w.press("f1", c);
+            assert!(view.read(c).panel == Panel::Keys);
+            w.press("escape", c);
+            assert!(
+                view.read(c)
+                    .find_input
+                    .read(c)
+                    .focus_handle(c)
+                    .is_focused(w)
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn panels_opened_from_files_return_to_the_diff(cx: &mut TestAppContext) {
+        cx.update(commands::bind);
+        let (view, cx) = open(cx, false);
+        for panel in [Panel::Recent, Panel::Keys, Panel::Palette, Panel::Outbox] {
+            cx.update(|w, c| {
+                keyboard_open(&view, w, c);
+                match panel {
+                    Panel::Recent => w.click("source-chip", c),
+                    Panel::Keys => {
+                        w.click("search-files", c);
+                        w.render_frame(c);
+                        w.press("f1", c);
+                    }
+                    Panel::Palette => view.update(c, |app, c| app.command(Command::Palette, w, c)),
+                    Panel::Outbox => w.click("outbox", c),
+                    _ => unreachable!(),
+                }
+                w.render_frame(c);
+                assert!(view.read(c).panel == panel);
+                assert!(!view.read(c).files_peek.shown());
+                w.press("escape", c);
+                w.render_frame(c);
+                assert!(view.read(c).diff_focus.is_focused(w));
+                w.press("f1", c);
+                assert!(view.read(c).panel == Panel::Keys);
+                w.press("escape", c);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_picker_closes_after_pointer_leaves(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, false);
+        cx.update(|w, c| {
+            keyboard_open(&view, w, c);
+            w.render_frame(c);
+            assert!(view.read(c).files_peek.shown());
+        });
+        for x in [900., 100., 900.] {
+            cx.simulate_mouse_move(gpui_kit::point(px(x), px(400.)), None, Default::default());
+            cx.update(|w, c| w.render_frame(c));
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(3));
+        cx.run_until_parked();
+        cx.update(|_, c| assert!(!view.read(c).files_peek.shown(), "stuck open"));
+    }
+
+    #[gpui_kit::test]
+    fn empty_filter_can_be_closed_with_escape_or_its_button(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, true);
+        cx.update(|w, c| {
+            let button = w.find("search-files").bounds();
+            for escape in [true, false] {
+                w.click("search-files", c);
+                w.render_frame(c);
+                assert!(view.read(c).browser.filter_open);
+                assert_eq!(w.find("search-files").bounds(), button);
+                if escape {
+                    w.press("escape", c);
+                } else {
+                    w.click("search-files", c);
+                }
+                w.render_frame(c);
+                assert!(!view.read(c).browser.filter_open);
+                assert!(view.read(c).browser.focus.is_focused(w));
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn row_click_with_an_empty_open_filter(cx: &mut TestAppContext) {
+        row_click(cx, true)
+    }
+
+    #[gpui_kit::test]
+    fn row_click_control(cx: &mut TestAppContext) {
+        row_click(cx, false)
+    }
+
+    fn row_click(cx: &mut TestAppContext, filter: bool) {
+        let (view, cx) = open(cx, true);
+        if filter {
+            cx.update(|w, c| {
+                w.click("search-files", c);
+                w.render_frame(c);
+            });
+        }
+        let at = cx.update(|w, c| {
+            assert_eq!(
+                view.read(c)
+                    .filter_input
+                    .read(c)
+                    .focus_handle(c)
+                    .is_focused(w),
+                filter
+            );
+            {
+                let a = view.read(c);
+                let i = a
+                    .browser
+                    .rows
+                    .iter()
+                    .position(|r| r.label == "c.rs")
+                    .unwrap();
+                a.browser.list.bounds_for_item(i).unwrap().center()
+            }
+        });
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+        cx.update(|w, c| w.render_frame(c));
+        cx.simulate_mouse_up(at, MouseButton::Left, Default::default());
+        cx.update(|_, c| assert_eq!(selected(view.read(c)), "c.rs"));
     }
 }

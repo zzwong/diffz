@@ -75,7 +75,7 @@ fn composer_wheel_then_tab_reveals_the_selected_remove_before_activation(cx: &mu
 fn composer_wheel_then_tab_reveals_table_controls_and_language_back(cx: &mut TestAppContext) {
     let (app, cx) = compose(cx, 280.);
     // Constrain the picker until even the short steps scroll.
-    cx.simulate_resize(size(px(900.), px(330.)));
+    cx.simulate_resize(size(px(900.), px(280.)));
     cx.simulate_keystrokes("/");
     writing(cx, &app, Some(SlashMenu::Commands));
     wheel(cx, -200.);

@@ -477,7 +477,7 @@ fn inline_thread_expands_below_code_and_opens_the_original_thread(cx: &mut TestA
     opened.snapshot.overview.description = Some("## Change\n\nKeep **source** coordinates.".into());
     install(&app, cx, opened);
     let bounds = cx.debug_bounds("inline-Right-23").unwrap();
-    assert_eq!(bounds.size.height, crate::design::ROW_HEIGHT);
+    assert_eq!(bounds.size.height, crate::design::review_height(false));
     cx.update(|w, c| {
         let v = app.read(c).viewport.as_ref().unwrap().borrow();
         assert!(v.hit(bounds.center()).is_none());
@@ -506,6 +506,40 @@ fn inline_thread_expands_below_code_and_opens_the_original_thread(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn inline_thread_returns_to_the_diff_when_files_has_focus(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    resize(cx, true);
+    install(&app, cx, context(&[Right], None));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.files_visible = false;
+            a.inspector_visible = false;
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    let header = cx.debug_bounds("inline-Right-23").unwrap();
+    cx.simulate_click(header.center(), Default::default());
+    let open = cx.update(|w, c| {
+        w.render_frame(c);
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(app.read(c).browser.focus.is_focused(w));
+        w.find("inline-open-Right-23").bounds().center()
+    });
+    cx.simulate_click(open, Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(app.read(c).composer.reading_threads, [1]);
+        assert!(!app.read(c).files_peek.shown());
+        w.press("escape", c);
+        assert!(app.read(c).diff_focus.is_focused(w));
+        w.press("f1", c);
+        assert_eq!(app.read(c).panel, Panel::Keys);
+    });
+}
+
+#[gpui_kit::test]
 fn inline_split_previews_expand_independently_and_fit_the_reader(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     resize(cx, true);
@@ -528,11 +562,48 @@ fn inline_split_previews_expand_independently_and_fit_the_reader(cx: &mut TestAp
         assert_eq!(cards[1].bounds.top(), second.top());
         assert!(cards[0].title.starts_with("Left · line 12"));
         assert!(cards[1].title.starts_with("Right · line 23"));
+        for card in &cards {
+            assert_eq!(card.author.as_deref(), Some("Demo"));
+            assert!(card.reply_author.is_none());
+            assert!(!card.title.contains("What changed?"));
+            assert_eq!(card.detail.as_ref(), "What changed?");
+        }
         for (width, count) in [(319., 0), (320., 2)] {
             let mut bounds = frame.bounds;
             bounds.size.width = px(width);
             let resized = v.frame(bounds, w);
             assert_eq!(v.inline_reviews(&resized, &[]).len(), count);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn inline_reply_keeps_both_speakers_and_the_question_on_keyboard_expand(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    resize(cx, true);
+    let mut opened = context(&[Right], None);
+    opened.snapshot.comments[0].author = "Maya".into();
+    opened.snapshot.comments.push(ThreadComment {
+        id: 2,
+        author: "Jules".into(),
+        body: "Only **timeouts** retry.".into(),
+        ..opened.snapshot.comments[0].clone()
+    });
+    install(&app, cx, opened);
+    cx.update(|w, c| {
+        w.press("tab", c);
+        w.render_frame(c);
+        for (key, expanded) in [("right", true), ("left", false)] {
+            w.press(key, c);
+            w.render_frame(c);
+            let mut v = app.read(c).viewport.as_ref().unwrap().borrow_mut();
+            let frame = v.last.clone().unwrap();
+            let card = v.inline_reviews(&frame, &[]).pop().unwrap();
+            assert_eq!(card.expanded, expanded);
+            assert_eq!(card.author.as_deref(), Some("Maya"));
+            assert!(card.title.ends_with("What changed?"));
+            assert_eq!(card.reply_author.as_deref(), Some("Jules"));
+            assert_eq!(card.detail.as_ref(), "Only timeouts retry.");
         }
     });
 }

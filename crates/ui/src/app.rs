@@ -857,9 +857,23 @@ impl Workbench {
             });
         }));
     }
+    pub(crate) fn remember_panel_opener(&mut self, window: &Window, cx: &App) {
+        // The floating Files tree disappears behind a dialog. A hover alone
+        // shouldn't change where Escape returns someone typing elsewhere.
+        let in_picker = self.files_peek.shown() && self.browser.focus.contains_focused(window, cx);
+        if self.files_peek.shown() || self.files_peek_dwell.is_some() {
+            self.reset_files_peek();
+        }
+        self.return_focus = if in_picker {
+            Some(self.diff_focus.clone())
+        } else {
+            window.focused(cx)
+        };
+    }
+
     pub(crate) fn show_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel == Panel::None {
-            self.return_focus = window.focused(cx);
+            self.remember_panel_opener(window, cx);
         }
         self.set_panel(Panel::Recent);
         self.panel_focus.focus(window, cx);

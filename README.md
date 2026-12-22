@@ -153,17 +153,20 @@ host. Wait for the indicated interval before trying again.
 
 To narrow a GitHub pull request or local Git comparison by commit range or
 since your last review, press `S` in the diff or choose **Everything…**
-(**All…** when space is tight) in the title bar. Press `F1` anywhere (`?` from
+(**All…** when space is tight) in the Files sidebar. Press `F1` anywhere (`?` from
 the diff or file tree) for keyboard shortcuts, or `Cmd+K` (`Ctrl+K` on Linux)
 for the command palette. See [Usage reference](docs/usage.md) for ref
 comparisons, local commit lists, review scope rules, and the full shortcut
 table.
 
-When a Trail has intent or a review has a description, **Review focus** in
-the Files panel shows a short excerpt when space allows. Select it to open
-the full description. Expand a thread or finding below its line to read a
-preview, then choose **Open** for the full controls. In a narrow reader,
-use the gutter mark instead.
+Select the review title in the Files sidebar to read the full description
+or Trail intent. **Mark Reviewed** advances to the next unreviewed file.
+Hide the sidebar with `Cmd+B` (`Ctrl+B` on Linux) to give the diff more room.
+Use **Files** below the diff to pick a file without pinning the sidebar.
+
+Expand a thread or finding below its line to read a preview, then choose
+**Open** for the full controls. In a narrow reader, use the gutter mark
+instead.
 
 ## Publishing reviews
 

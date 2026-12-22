@@ -152,7 +152,7 @@ comparison to inspect those versions. The original patch stays available.
 ## Review scope
 
 For a GitHub pull request or a local Git comparison, press `S` in the diff or
-choose **Everything…** (**All…** when space is tight) in the title bar to open
+choose **Everything…** (**All…** when space is tight) in the Files sidebar to open
 the **Review scope** picker (**Review Scope…** in the command palette). On
 other sources, `S` opens the picker and explains why the review cannot be
 narrowed. See [Design: Review scope](design.md#review-scope) for the picker's

@@ -1,10 +1,9 @@
 use crate::{
     app::{Panel, Workbench},
-    commands::{Command, tip},
     design::{
-        BAR_HEIGHT, ButtonStyle, FileIcon, ICON_SIZE_SMALL, RADIUS_MD, ROW_HEIGHT, Role as Ty,
-        SPACE_2, SPACE_4, SPACE_8, SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors,
-        toggle, with_pointer_tooltip,
+        ButtonStyle, FileIcon, ICON_SIZE_SMALL, ROW_HEIGHT, Role as Ty, SPACE_2, SPACE_4, SPACE_8,
+        SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors, toggle,
+        with_pointer_tooltip,
     },
     icons::AppIcon,
     theme::{Ground, Ink, Skin, Tone},
@@ -144,10 +143,10 @@ pub(super) fn file_row(
             skin.tone_ink(tone, solved_on)
         }
     };
-    let name_ink = if row.reviewed && !row.cursor {
-        muted
-    } else {
+    let name_ink = if row.cursor || (row.current && !row.reviewed) {
         colors.title
+    } else {
+        muted
     };
     let badge_tone = |tone: Option<Tone>| if row.cursor { None } else { tone };
     let index = row.index;
@@ -177,7 +176,7 @@ pub(super) fn file_row(
         .h_flex()
         .items_center()
         .gap(if compact { SPACE_4 } else { SPACE_8 })
-        .rounded(RADIUS_MD)
+        .rounded(crate::design::RADIUS_FULL)
         .cursor_pointer()
         .when_some(colors.fill, |d, fill| d.bg(fill))
         .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
@@ -198,6 +197,19 @@ pub(super) fn file_row(
                     .size(ICON_SIZE_SMALL)
                     .into_any_element(),
                 })
+                .when(
+                    row.icon.is_none() && row.commit.is_none() && !compact,
+                    |d| {
+                        d.child(
+                            Icon::new(if row.expanded {
+                                IconName::FolderOpen
+                            } else {
+                                IconName::Folder
+                            })
+                            .size(ICON_SIZE_SMALL),
+                        )
+                    },
+                )
                 .when(row.reviewed, |d| {
                     d.child(
                         Icon::new(IconName::Check)
@@ -228,7 +240,6 @@ pub(super) fn file_row(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .ty(if row.current { Ty::Heading } else { Ty::Body })
-                .mono()
                 .text_color(name_ink)
                 .when(!row.prefix.is_empty(), |d| {
                     d.child(
@@ -444,19 +455,28 @@ pub(super) fn file_row(
                     .when_some(
                         row.counts.filter(|_| !row.changed_since_review && !compact),
                         |d, (adds, dels)| {
-                            d.child(div().text_color(plus).child(format!("+{adds}")))
-                                .child(div().text_color(minus).child(format!("−{dels}")))
+                            d.when(adds > 0, |d| {
+                                d.child(div().text_color(plus).child(format!("+{adds}")))
+                            })
+                            .when(dels > 0, |d| {
+                                d.child(div().text_color(minus).child(format!("−{dels}")))
+                            })
                         },
                     )
-                    .child(with_pointer_tooltip(
-                        div()
-                            .id(("tree-status", index))
-                            .aria_label(word)
-                            .text_color(tone_ink(tone))
-                            .child(label),
-                        word.into(),
-                        skin,
-                    )),
+                    .when(
+                        kind != ChangeKind::Modified || row.changed_since_review,
+                        |d| {
+                            d.child(with_pointer_tooltip(
+                                div()
+                                    .id(("tree-status", index))
+                                    .aria_label(word)
+                                    .text_color(tone_ink(tone))
+                                    .child(label),
+                                word.into(),
+                                skin,
+                            ))
+                        },
+                    ),
             )
         });
     let main = style.row(with_pointer_tooltip(main, tooltip.into(), skin));
@@ -506,6 +526,9 @@ impl Workbench {
             self.select_file(id, cx);
             self.sync_fold_info();
             if focus_source {
+                if self.files_peek.shown() {
+                    self.reset_files_peek();
+                }
                 self.diff_focus.focus(window, cx);
             }
         } else {
@@ -536,7 +559,11 @@ impl Workbench {
         .into();
         let selected = self.displayed_viewport().map(|v| v.borrow().file.clone());
         let entity = cx.entity();
-        let skin = self.skin();
+        let skin = if self.scoped() {
+            self.skin()
+        } else {
+            self.skin().reader_rail()
+        };
         let ground = Ground::Surface;
         let muted = skin.ink(Ink::Muted, skin.ground(ground));
         // The cursor is where the keys act, so it shows only while the tree has them.
@@ -677,111 +704,18 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
-            .border_r_1()
-            .border_color(skin.border)
+            .when(display.is_some() || self.inspector_visible, |d| {
+                d.border_r_1().border_color(skin.border)
+            })
             .when(display.is_none(), |d| {
-                d.child(
-                    div()
-                        .h_flex()
-                        .items_center()
-                        .px(SPACE_8)
-                        .h(BAR_HEIGHT)
-                        .ty(Ty::Caption)
-                        .text_color(muted)
-                        .child(
-                            button(
-                                "switch-review",
-                                if narrow { "Recent" } else { "Recent reviews" },
-                                skin,
-                            )
-                            .a11y_label("Recent reviews")
-                            .style(ButtonStyle::Quiet)
-                            .on(ground)
-                            .icon(IconName::RotateCw)
-                            .tooltip(tip(
-                                "Go from one saved PR or merge request to another",
-                                Command::Recent,
-                            ))
-                            .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
-                        ),
-                )
+                d.child(self.review_header(window, cx))
             })
-            .when(display.is_none() && total > 0, |d| {
-                d.child(
-                    div().w_full().h(px(2.)).bg(skin.border).child(
-                        div()
-                            .h_full()
-                            .bg(skin.positive)
-                            .w(relative(done as f32 / total as f32)),
-                    ),
-                )
-            })
-            .when_some(
-                full.and_then(|a| a.review_focus.clone())
-                    .filter(|_| window.viewport_size().height >= px(480.)),
-                |d, text| {
-                    d.child(
-                        div()
-                            .id("review-focus")
-                            .test_support()
-                            .focusable()
-                            .tab_stop(true)
-                            .focus_visible(move |d| {
-                                d.shadow(crate::design::focus_ring(skin, ground))
-                            })
-                            .debug_selector(|| "review-focus".into())
-                            .role(Role::Button)
-                            .aria_label(format!("Open description · {text}"))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(skin.control_hover(ground)))
-                            .v_flex()
-                            .flex_shrink_0()
-                            .px(SPACE_12)
-                            .py(SPACE_8)
-                            .gap(SPACE_2)
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .justify_between()
-                                    .ty(Ty::CaptionStrong)
-                                    .text_color(muted)
-                                    .child("Review focus")
-                                    .child(Icon::new(IconName::ChevronRight).size(ICON_SIZE_SMALL)),
-                            )
-                            .child(
-                                div()
-                                    .ty(Ty::Body)
-                                    .text_color(skin.ink(Ink::Text, skin.surface))
-                                    .text_ellipsis()
-                                    .line_clamp(2)
-                                    .overflow_hidden()
-                                    .child(text),
-                            )
-                            .on_click(cx.listener(|a, _, w, c| {
-                                a.inspector_visible = true;
-                                a.choose_kind(crate::review_panels::ContextKind::Description, w, c);
-                            })),
-                    )
-                },
-            )
-            .child(
-                div().px(SPACE_8).py(SPACE_8).child(
-                    field(
-                        "filter-files",
-                        "Filter changed files",
-                        display.map_or(&self.filter_input, |d| &d.filter),
-                        skin,
-                    )
-                    .icon(IconName::Search)
-                    .on(ground),
-                ),
-            )
             .child(
                 div()
                     .h_flex()
                     .items_center()
                     .px(SPACE_12)
-                    .pb(SPACE_8)
+                    .py(SPACE_4)
                     .gap(SPACE_4)
                     .ty(Ty::Caption)
                     .text_color(muted)
@@ -793,26 +727,55 @@ impl Workbench {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(if !narrow {
-                                summary
-                            } else if hidden {
-                                "Unreviewed".into()
-                            } else {
-                                shown
-                            }),
+                            .h_flex()
+                            .gap(crate::design::SPACE_6)
+                            .child(
+                                div()
+                                    .ty(Ty::Control)
+                                    .text_color(skin.ink(Ink::Text, skin.surface))
+                                    .child(if hidden { "Unreviewed" } else { "Files" }),
+                            )
+                            .child(tree.visible_files.len().to_string()),
                     )
                     .when(display.is_none(), |d| {
                         d.child(
-                            button(
-                                // The tooltip belongs to the action, keyboard focus to the control.
+                            crate::design::icon_button(
+                                "search-files",
+                                IconName::Search,
+                                "Filter changed files",
+                                skin,
+                            )
+                            .style(ButtonStyle::Quiet)
+                            .on(ground)
+                            .tooltip("Filter changed files")
+                            .on_click(cx.listener(|a, _, w, c| {
+                                let filter = a.filter_input.read(c);
+                                if a.browser.filter_open && filter.value().is_empty() {
+                                    a.browser.filter_open = false;
+                                    a.browser.focus.focus(w, c);
+                                } else {
+                                    a.browser.filter_open = true;
+                                    filter.focus_handle(c).focus(w, c);
+                                }
+                                c.notify();
+                            })),
+                        )
+                        .child(
+                            crate::design::icon_button(
                                 if hidden {
                                     "show-all-files"
                                 } else {
                                     "filter-reviewed"
                                 },
+                                if hidden {
+                                    IconName::EyeOff
+                                } else {
+                                    IconName::Eye
+                                },
                                 if hidden { "Show All" } else { "Hide Reviewed" },
                                 skin,
                             )
+                            .selected(hidden)
                             .focus_handle(&self.browser.reviewed_filter_focus)
                             .style(ButtonStyle::Quiet)
                             .on(ground)
@@ -824,6 +787,31 @@ impl Workbench {
                             .on_click(cx.listener(|a, _, _, c| a.toggle_hide_reviewed(c))),
                         )
                     }),
+            )
+            .when(
+                // Losing focus on mouse-down must not shift rows before mouse-up.
+                display.is_some()
+                    || self.browser.filter_open
+                    || self
+                        .filter_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    || !self.filter_input.read(cx).value().is_empty(),
+                |d| {
+                    d.child(
+                        div().px(SPACE_8).py(SPACE_8).child(
+                            field(
+                                "filter-files",
+                                "Filter changed files",
+                                display.map_or(&self.filter_input, |d| &d.filter),
+                                skin,
+                            )
+                            .icon(IconName::Search)
+                            .on(ground),
+                        ),
+                    )
+                },
             )
             .when(has_commits, |d| {
                 let e = entity.clone();
@@ -1157,6 +1145,9 @@ impl Workbench {
                 .flex_1()
                 .min_h_0(),
             )
+            .when(display.is_none() && self.files_visible, |d| {
+                d.child(self.review_links(window, cx))
+            })
             .into_any_element()
     }
     pub(crate) fn toggle_hide_reviewed(&mut self, cx: &mut Context<Self>) {
@@ -1284,7 +1275,7 @@ mod tests {
     }
 
     /// A large review draws a screenful of these, so an added wrapper shows up here first.
-    const PLAIN_ROW_NODES: usize = 14;
+    const PLAIN_ROW_NODES: usize = 12;
 
     #[gpui_kit::test]
     fn a_plain_file_row_keeps_its_element_count(cx: &mut TestAppContext) {
@@ -1296,7 +1287,7 @@ mod tests {
                     changed_since_review: true,
                     ..plain_row()
                 }
-            ) <= PLAIN_ROW_NODES
+            ) <= PLAIN_ROW_NODES + 2
         );
     }
 
