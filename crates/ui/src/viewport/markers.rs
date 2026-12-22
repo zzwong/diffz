@@ -182,7 +182,7 @@ pub(crate) struct MarkerIndex {
     stops: Vec<Stop>,
     previews: HashMap<Position, (Source, Preview)>,
     summaries: HashMap<Position, (SharedString, SharedString)>,
-    expanded: Option<Source>,
+    expanded: HashSet<Source>,
 }
 
 impl MarkerIndex {
@@ -301,7 +301,7 @@ impl MarkerIndex {
 
     fn card_height(&self, source: Source) -> Pixels {
         use crate::design::{ROW_HEIGHT, ROW_HEIGHT_TWO_LINE};
-        if self.expanded == Some(source) {
+        if self.expanded.contains(&source) {
             ROW_HEIGHT + ROW_HEIGHT_TWO_LINE
         } else {
             ROW_HEIGHT
@@ -412,6 +412,9 @@ impl Viewport {
         let previous = std::mem::take(&mut self.markers.previews);
         self.markers.items = items;
         self.markers.project(&self.rows);
+        self.markers
+            .expanded
+            .retain(|key| self.markers.positions.contains_key(key));
         if previous.len() != self.markers.previews.len()
             || previous
                 .keys()
@@ -447,6 +450,19 @@ impl Viewport {
             .sum()
     }
 
+    /// Even unmeasured source rows have a known amount of review content.
+    pub(super) fn reset_height_index(&mut self) {
+        let estimate = self.font_size * 1.4 + PAD * 2.;
+        self.height_index = HeightIndex::new(self.rows.len(), estimate);
+        if px(self.width) >= crate::design::FLOATING_MIN_WIDTH {
+            for &(index, _) in self.markers.previews.keys() {
+                let _ = self
+                    .height_index
+                    .update(index, estimate + self.inline_height(index));
+            }
+        }
+    }
+
     fn refresh_inline_height(&mut self, index: usize) {
         let base = self
             .cache
@@ -469,12 +485,11 @@ impl Viewport {
 
     pub(crate) fn toggle_inline(&mut self, point: &SourcePoint) {
         let source = (point.side, point.line);
-        let old = self.markers.expanded;
-        self.markers.expanded = (old != Some(source)).then_some(source);
-        for key in [old, Some(source)].into_iter().flatten() {
-            if let Some(&(row, _)) = self.markers.positions.get(&key) {
-                self.refresh_inline_height(row);
-            }
+        if !self.markers.expanded.insert(source) {
+            self.markers.expanded.remove(&source);
+        }
+        if let Some(&(row, _)) = self.markers.positions.get(&source) {
+            self.refresh_inline_height(row);
         }
     }
 
@@ -489,6 +504,7 @@ impl Viewport {
         if self.markers.previews.is_empty() || px(self.width) < crate::design::FLOATING_MIN_WIDTH {
             return cards;
         }
+        let clip = self.review_clip(frame);
         for row in &frame.rows {
             let mut y = frame.bounds.top() + px(row.y + row.row.height);
             for right in [false, true] {
@@ -497,24 +513,28 @@ impl Viewport {
                     continue;
                 };
                 let height = self.markers.card_height(*source);
-                let width = (frame.bounds.size.width - px(BAR)).max(px(0.));
+                let width = clip.size.width;
                 let bounds = Bounds::new(point(frame.bounds.left(), y), size(width, height));
                 y += height;
-                if !bounds.intersects(&frame.bounds) {
+                if !bounds.intersects(&clip) {
                     continue;
                 }
                 let stop = self.markers.get(position).unwrap();
-                let multiple = (stop.tally.marker().count > 1).then(|| stop.tally.describe());
+                let count = stop.tally.marker().count;
+                let multiple = (count > 1).then(|| stop.tally.describe());
                 let (headline, detail) = self
                     .markers
                     .summaries
                     .entry(position)
                     .or_insert_with(|| summary.text(&self.snapshot, annotations))
                     .clone();
-                let title = if let Some(description) = multiple {
-                    description.into()
+                let (title, detail) = if let Some(description) = multiple {
+                    (
+                        description.into(),
+                        format!("Showing 1 of {count} · {detail}").into(),
+                    )
                 } else {
-                    headline
+                    (headline, detail)
                 };
                 let title = if self.split {
                     format!("{} · {title}", source.0.span(source.1, source.1)).into()
@@ -525,7 +545,7 @@ impl Viewport {
                     point: self.point_at(*source),
                     title,
                     detail,
-                    expanded: self.markers.expanded == Some(*source),
+                    expanded: self.markers.expanded.contains(source),
                     bounds,
                 });
             }
@@ -652,22 +672,27 @@ impl Viewport {
         Some(label)
     }
 
+    pub(crate) fn review_clip(&self, frame: &Frame) -> Bounds<Pixels> {
+        let mut clip = frame.bounds;
+        if let Some(width) = self.marker_width {
+            clip.size.width = clip.size.width.min(width);
+        }
+        if self.scrollbars_visible && self.max_horizontal > 0. {
+            clip.size.height = (clip.size.height - px(BAR)).max(px(0.));
+        }
+        if self.scrollbars_visible && self.height_index.total() > self.height {
+            clip.size.width = (clip.size.width - px(BAR)).max(px(0.));
+        }
+        clip
+    }
+
     pub(super) fn marker_hits(&self, frame: &Frame) -> Vec<MarkerHit> {
         let mut hits = vec![];
         if self.markers.stops.is_empty() {
             return hits;
         }
         let selected = self.selected_position();
-        let mut clip = frame.bounds;
-        if let Some(width) = self.marker_width {
-            clip.size.width = clip.size.width.min(width);
-        }
-        if self.scrollbars_visible && self.max_horizontal > 0. {
-            clip.size.height -= px(BAR);
-        }
-        if self.scrollbars_visible && self.height_index.total() > self.height {
-            clip.size.width -= px(BAR);
-        }
+        let clip = self.review_clip(frame);
         for p in &frame.rows {
             for c in &p.row.cells {
                 let position = (p.index, c.side == Side::Right);

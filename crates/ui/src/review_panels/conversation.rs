@@ -5,7 +5,7 @@ use super::{
 use crate::{
     app::{
         Workbench,
-        conversation::{Load, list_status, placement_summary, stale},
+        conversation::{Load, group_stale, list_status, placement_summary, stale},
     },
     design::{
         ButtonStyle, Excerpt, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Segment, TEXT_EDGE,
@@ -183,9 +183,8 @@ impl Workbench {
                 .expanded(state.stale_open),
             );
             if state.stale_open {
-                older.sort_by_key(|(_, row)| row.finding.as_ref().map(|f| &f.code_version_id));
-                older.append(&mut visible);
-                visible = older;
+                group_stale(&mut older);
+                visible.append(&mut older);
             }
         }
         if hidden > 0 {
@@ -207,13 +206,15 @@ impl Workbench {
                 .as_ref()
                 .filter(|_| stale(row))
                 .map(|f| f.code_version_id.as_str());
-            if revision != version {
+            if let Some(id) = version
+                && revision != version
+            {
                 revision = version;
                 group = None;
-                let label = match version {
-                    Some("") => "Stale · unknown revision".to_string(),
-                    Some(id) => format!("Stale · revision {}", bounded(id, 16)),
-                    None => "Other findings and discussions".to_string(),
+                let label = if id.is_empty() {
+                    "Stale · unknown revision".to_string()
+                } else {
+                    format!("Stale · revision {}", bounded(id, 16))
                 };
                 pane = pane.child(panel_label(("entire-revision", shown), label, skin, on));
             }

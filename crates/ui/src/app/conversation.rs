@@ -17,6 +17,30 @@ pub(crate) fn stale(row: &ConversationRow) -> bool {
         .is_some_and(|f| f.stale_outcome == "stale")
 }
 
+/// Keep rows of a version together, newest activity first. The provider's
+/// opaque version IDs establish identity, not chronological order.
+pub(crate) fn group_stale(rows: &mut [(usize, &ConversationRow)]) {
+    let mut latest = std::collections::HashMap::new();
+    for (_, row) in rows.iter() {
+        let Some(finding) = &row.finding else {
+            continue;
+        };
+        let activity = discussion_time(&row.last_activity);
+        let time = latest
+            .entry(finding.code_version_id.as_str())
+            .or_insert(activity);
+        *time = (*time).max(activity);
+    }
+    rows.sort_by_key(|(_, row)| {
+        let id = row
+            .finding
+            .as_ref()
+            .map(|f| f.code_version_id.as_str())
+            .unwrap_or_default();
+        (std::cmp::Reverse(latest.get(id).copied().flatten()), id)
+    });
+}
+
 fn discussion_time(value: &str) -> Option<OffsetDateTime> {
     // The parser accepts any separator. Keep the space used by older
     // summaries as well as the RFC 3339 delimiters.
@@ -1330,6 +1354,23 @@ pub(super) mod workbench_tests {
         let mut rows = conversation(&findings, &discussions);
         place_rows(&mut rows, &findings.versions, snapshot, &head);
         super::Rows { rows, more: false }
+    }
+
+    #[test]
+    fn stale_versions_follow_the_latest_activity_in_each_group() {
+        let mut rows = loaded().rows;
+        rows.truncate(1);
+        rows.resize(3, rows[0].clone());
+        for (row, (version, day)) in rows.iter_mut().zip([("a", 2), ("z", 1), ("z", 3)]) {
+            row.finding.as_mut().unwrap().code_version_id = version.into();
+            row.last_activity = format!("2026-11-0{day}T00:00:00Z");
+        }
+        let mut grouped = rows.iter().enumerate().collect::<Vec<_>>();
+        super::group_stale(&mut grouped);
+        assert_eq!(
+            grouped.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [1, 2, 0]
+        );
     }
 
     #[gpui_kit::test]

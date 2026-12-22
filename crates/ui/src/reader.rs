@@ -16,6 +16,7 @@ mod inline;
 mod render;
 
 pub use files_peek::FilesPeek;
+pub(crate) use inline::InlineFocus;
 
 /// Shared only by the source and overlay built in one render. The overlay inspector
 /// covers part of the canvas but does not change the width used for shaping text.
@@ -433,6 +434,8 @@ impl Workbench {
         let source = self.line_context.as_ref().map(|s| s.end.clone());
         let owner = cx.entity().downgrade();
         let annotations = self.annotations.clone();
+        let focus = self.inline_focus.clone();
+        let diff_focus = self.diff_focus.clone();
         let measure = v.clone();
         let paint = v.clone();
         let skin = self.skin();
@@ -683,44 +686,29 @@ impl Workbench {
                                 target.row.report(bounds);
                             }
                         }
+                        let clip = view.review_clip(&frame);
                         let cards = view.inline_reviews(&frame, &annotations);
                         drop(view);
-                        let elements =
-                            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                                cards
-                                    .into_iter()
-                                    .map(|card| {
-                                        let bounds = card.bounds;
-                                        let mut element = inline::card(card, owner.clone(), skin);
-                                        element.layout_as_root(
-                                            size(
-                                                bounds.size.width.into(),
-                                                bounds.size.height.into(),
-                                            ),
-                                            window,
-                                            cx,
-                                        );
-                                        element.prepaint_at(bounds.origin, window, cx);
-                                        element
-                                    })
-                                    .collect::<Vec<_>>()
+                        let elements = window
+                            .with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                                focus.prepaint(cards, &diff_focus, owner, skin, window, cx)
                             });
-                        (frame, elements)
+                        (frame, clip, elements)
                     },
-                    move |_, (frame, elements), window, cx| {
+                    move |_, (frame, clip, elements), window, cx| {
                         // Color changes do not affect the geometry measured above.
                         paint.borrow_mut().install_highlight();
                         window.with_content_mask(
                             Some(ContentMask {
                                 bounds: frame.bounds,
                             }),
-                            |window| {
-                                paint.borrow().paint(&frame, skin, window, cx);
-                                for mut element in elements {
-                                    element.paint(window, cx);
-                                }
-                            },
+                            |window| paint.borrow().paint(&frame, skin, window, cx),
                         );
+                        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                            for mut element in elements {
+                                element.paint(window, cx);
+                            }
+                        });
                     },
                 )
                 .size_full(),

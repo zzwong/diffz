@@ -504,3 +504,35 @@ fn inline_thread_expands_below_code_and_opens_the_original_thread(cx: &mut TestA
         assert_eq!(app.read(c).composer.reading_threads, [1]);
     });
 }
+
+#[gpui_kit::test]
+fn inline_split_previews_expand_independently_and_fit_the_reader(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    resize(cx, true);
+    install(&app, cx, context(&[Left, Right], None));
+    let first = cx.debug_bounds("inline-Left-12").unwrap();
+    cx.simulate_click(first.center(), Default::default());
+    cx.update(|w, c| w.render_frame(c));
+    let second = cx.debug_bounds("inline-Right-23").unwrap();
+    assert_eq!(
+        cx.debug_bounds("inline-Left-12").unwrap().bottom(),
+        second.top()
+    );
+    cx.simulate_click(second.center(), Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let mut v = app.read(c).viewport.as_ref().unwrap().borrow_mut();
+        let frame = v.last.clone().unwrap();
+        let cards = v.inline_reviews(&frame, &[]);
+        assert!(v.split && cards.len() == 2 && cards.iter().all(|card| card.expanded));
+        assert_eq!(cards[1].bounds.top(), second.top());
+        assert!(cards[0].title.starts_with("Left · line 12"));
+        assert!(cards[1].title.starts_with("Right · line 23"));
+        for (width, count) in [(319., 0), (320., 2)] {
+            let mut bounds = frame.bounds;
+            bounds.size.width = px(width);
+            let resized = v.frame(bounds, w);
+            assert_eq!(v.inline_reviews(&resized, &[]).len(), count);
+        }
+    });
+}

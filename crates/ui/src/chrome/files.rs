@@ -752,6 +752,7 @@ impl Workbench {
                                 div()
                                     .ty(Ty::Body)
                                     .text_color(skin.ink(Ink::Text, skin.surface))
+                                    .text_ellipsis()
                                     .line_clamp(2)
                                     .overflow_hidden()
                                     .child(text),

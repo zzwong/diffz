@@ -100,8 +100,12 @@ fn marker_pointer_keyboard_and_accessibility_describe_the_same_three_items(
                 );
                 assert!(node.supports_action(accesskit::Action::Click));
                 assert!(node.keyboard_shortcut().unwrap().contains("Shift+M"));
-                let v = a.viewport.as_ref().unwrap().borrow();
+                let mut v = a.viewport.as_ref().unwrap().borrow_mut();
                 assert_eq!(v.split, split);
+                let frame = v.last.clone().unwrap();
+                let cards = v.inline_reviews(&frame, &a.annotations);
+                assert_eq!(cards.len(), 1);
+                assert!(cards[0].detail.starts_with("Showing 1 of 3"));
                 let hits = &v.last.as_ref().unwrap().markers;
                 assert_eq!(hits.len(), 1);
                 let hit = hits[0];

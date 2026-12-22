@@ -233,7 +233,7 @@ impl Viewport {
             self.width = width;
             self.cache.clear();
             self.cache_bytes = 0;
-            self.height_index = HeightIndex::new(self.rows.len(), self.font_size * 1.4 + PAD * 2.0);
+            self.reset_height_index();
             self.max_horizontal = 0.0;
             return true;
         }
