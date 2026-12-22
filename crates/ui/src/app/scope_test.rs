@@ -1361,3 +1361,46 @@ fn plain_s_belongs_only_to_the_uncovered_diff(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui_kit::test]
+fn scope_from_the_transient_tree_returns_live_focus(cx: &mut TestAppContext) {
+    let h = History::new();
+    let (app, cx) = install(cx, &h, h.local("D"));
+    cx.simulate_resize(size(px(1160.), px(760.)));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.files_visible = false;
+            a.diff_focus.focus(w, c);
+            c.notify();
+        });
+        w.render_frame(c);
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(app.read(c).files_peek.shown());
+    });
+    let at = cx.update(|w, _| w.find("review-scope").bounds().center());
+    cx.simulate_mouse_move(at, None, Default::default());
+    cx.simulate_click(at, Default::default());
+    settle(cx);
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::Scope));
+    cx.simulate_mouse_move(
+        gpui_kit::point(px(1000.), px(600.)),
+        None,
+        Default::default(),
+    );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    settle(cx);
+    keys(cx, "escape");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    settle(cx);
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let a = app.read(c);
+        assert!(!a.files_peek.shown());
+        assert!(a.diff_focus.is_focused(w));
+    });
+    keys(cx, "s");
+    cx.update(|_, c| assert!(app.read(c).panel == Panel::Scope));
+}

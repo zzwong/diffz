@@ -436,10 +436,9 @@ state directory and opens no review.
 - `glyphs.rs`: `with_arrows`, text in which each "→" is drawn as the arrow icon, and
   `arrow`, the icon alone. Use it for any name or title built as text that can
   hold an arrow. `review_title` keeps ordinary arrows in the text. A local
-  Git comparison gives the revision pair space before the path and ref
-  names. Older saved comparisons identify the pair by the two object IDs
-  in the Git origin. A gap separates the pair from a path that contains
-  an arrow. Both revisions take their natural widths. If the pair alone is
+  Git comparison shows the path and ref names above the revision pair in
+  Files. Older saved comparisons identify the pair by the two object IDs
+  in the Git origin. Both revisions take their natural widths. If the pair is
   too wide, each end drops text from the left and the arrow stays between
   them. The heading keeps its full accessible name.
 - `media.rs`: `MediaCard`, one version of a changed image on a mat with its

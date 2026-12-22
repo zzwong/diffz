@@ -590,6 +590,11 @@ impl RenderOnce for Button {
             if on_click.is_some() || copies.is_some() {
                 control = control.map(|el| {
                     el.on_click(move |event, window, cx| {
+                        // Two quick presses belong to the button. A title bar
+                        // ancestor would otherwise also maximize the window.
+                        if event.click_count() == 2 {
+                            cx.stop_propagation();
+                        }
                         if let (Some(text), Some(feedback)) = (&copies, &feedback) {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
                             feedback.update(cx, |f, cx| f.copied(cx));

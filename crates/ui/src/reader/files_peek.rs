@@ -59,7 +59,7 @@ impl FilesPeek {
             self.edge_blocked = false;
         }
     }
-    fn closing(&self) -> bool {
+    pub(crate) fn closing(&self) -> bool {
         self.open && !self.button_hovered && !self.panel_hovered && !self.edge_hovered
     }
     pub(super) fn expire(&mut self) -> bool {

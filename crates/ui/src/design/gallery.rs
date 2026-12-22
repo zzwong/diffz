@@ -1995,11 +1995,7 @@ impl Gallery {
                     .child(
                         review_title(
                             "bar-range",
-                            ReviewTitle::Range {
-                                prefix: "projects/example/reader · main…HEAD · ",
-                                from: "e64a54f128fa",
-                                to: "e720152854cb",
-                            },
+                            ReviewTitle::Text("projects/example/reader · main…HEAD"),
                             ink,
                         )
                         .flex_1(),

@@ -63,12 +63,8 @@ pub fn review_title(id: &'static str, content: ReviewTitle<'_>, ink: Hsla) -> St
             .child(with_arrows(text, ink)),
         ReviewTitle::Range { prefix, from, to } => title
             .aria_label(format!("{prefix}{from} → {to}"))
-            .child(range_row(
-                // Arrow fragments trim their spaces. Keep the gap inside the
-                // prefix clip so it disappears when only the pair fits.
-                div()
-                    .when(prefix.contains(ARROW), |d| d.pr(SPACE_4))
-                    .child(with_arrows(prefix, ink).debug_selector(|| "revision-prefix".into())),
+            .child(range_heading(
+                with_arrows(prefix.strip_suffix(" · ").unwrap_or(prefix), ink),
                 from.to_owned(),
                 to.to_owned(),
                 ink,
@@ -76,7 +72,7 @@ pub fn review_title(id: &'static str, content: ReviewTitle<'_>, ink: Hsla) -> St
     }
 }
 
-fn range_row(
+fn range_heading(
     prefix: impl IntoElement,
     from: impl IntoElement,
     to: impl IntoElement,
@@ -89,10 +85,11 @@ fn range_row(
             .text_ellipsis_start()
             .whitespace_nowrap()
     };
-    // The pair takes its natural width before the prefix gets any room. Only when
-    // the pair itself overflows do the two ends share the loss around the icon.
+    // Give the path and refs their own line. Even a normal pair of short
+    // commit IDs can fill the entire Files sidebar.
     let pair = div()
         .debug_selector(|| "review-revisions".into())
+        .ty(Ty::Body)
         .flex()
         .items_center()
         .gap(SPACE_4)
@@ -104,9 +101,13 @@ fn range_row(
         .child(end().child(to));
     div()
         .flex()
-        .items_center()
+        .flex_col()
         .min_w_0()
-        .child(end().child(prefix))
+        .child(
+            end()
+                .debug_selector(|| "revision-prefix".into())
+                .child(prefix),
+        )
         .child(pair)
 }
 
@@ -162,7 +163,7 @@ fn arrow_row(pieces: Vec<&str>, ink: Hsla) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ty, TypeStyle, pieces, range_row};
+    use super::{Ty, TypeStyle, pieces, range_heading};
     use gpui_kit::{Styled, StyledText, TestAppContext, black, point, px, size};
 
     #[gpui_kit::test]
@@ -175,8 +176,8 @@ mod tests {
             let from = StyledText::new(from);
             let to = StyledText::new(to);
             let (a, b) = (from.layout().clone(), to.layout().clone());
-            cx.draw(point(px(0.), px(0.)), size(px(width), px(30.)), |_, _| {
-                range_row(prefix, from, to, black())
+            cx.draw(point(px(0.), px(0.)), size(px(width), px(60.)), |_, _| {
+                range_heading(prefix, from, to, black())
                     .w(px(width))
                     .ty(Ty::Title)
             });
@@ -192,7 +193,7 @@ mod tests {
             (path.as_str(), a.as_str(), b.as_str()),
             (prefix, source, dest)
         );
-        let (path, a, b, _) = draw(300., prefix, source, dest);
+        let (path, a, b, _) = draw(220., prefix, source, dest);
         assert!(path.starts_with('…'), "{path}");
         assert_eq!((a.as_str(), b.as_str()), (source, dest));
         let long = "new-localization-files-for-multiple-platforms";
@@ -202,8 +203,6 @@ mod tests {
         assert!(a.starts_with('…') && a.ends_with("old"), "{a}");
         assert!(b.starts_with('…') && b.ends_with("new"), "{b}");
         let (_, a, b, left) = draw(40., prefix, source, dest);
-        // GPUI still shapes text inside a zero-width clip. The start of the
-        // pair, not the prefix's text buffer, tells us the prefix is gone.
         assert_eq!(left, px(0.));
         assert_eq!((a.as_str(), b.as_str()), ("…", "…"));
     }

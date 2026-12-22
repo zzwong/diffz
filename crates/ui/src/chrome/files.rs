@@ -710,29 +710,6 @@ impl Workbench {
             .when(display.is_none(), |d| {
                 d.child(self.review_header(window, cx))
             })
-            .when(
-                display.is_some()
-                    || self
-                        .filter_input
-                        .read(cx)
-                        .focus_handle(cx)
-                        .is_focused(window)
-                    || !self.filter_input.read(cx).value().is_empty(),
-                |d| {
-                    d.child(
-                        div().px(SPACE_8).py(SPACE_8).child(
-                            field(
-                                "filter-files",
-                                "Filter changed files",
-                                display.map_or(&self.filter_input, |d| &d.filter),
-                                skin,
-                            )
-                            .icon(IconName::Search)
-                            .on(ground),
-                        ),
-                    )
-                },
-            )
             .child(
                 div()
                     .h_flex()
@@ -772,7 +749,14 @@ impl Workbench {
                             .on(ground)
                             .tooltip("Filter changed files")
                             .on_click(cx.listener(|a, _, w, c| {
-                                a.filter_input.read(c).focus_handle(c).focus(w, c);
+                                let filter = a.filter_input.read(c);
+                                if a.browser.filter_open && filter.value().is_empty() {
+                                    a.browser.filter_open = false;
+                                    a.browser.focus.focus(w, c);
+                                } else {
+                                    a.browser.filter_open = true;
+                                    filter.focus_handle(c).focus(w, c);
+                                }
                                 c.notify();
                             })),
                         )
@@ -803,6 +787,31 @@ impl Workbench {
                             .on_click(cx.listener(|a, _, _, c| a.toggle_hide_reviewed(c))),
                         )
                     }),
+            )
+            .when(
+                // Losing focus on mouse-down must not shift rows before mouse-up.
+                display.is_some()
+                    || self.browser.filter_open
+                    || self
+                        .filter_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    || !self.filter_input.read(cx).value().is_empty(),
+                |d| {
+                    d.child(
+                        div().px(SPACE_8).py(SPACE_8).child(
+                            field(
+                                "filter-files",
+                                "Filter changed files",
+                                display.map_or(&self.filter_input, |d| &d.filter),
+                                skin,
+                            )
+                            .icon(IconName::Search)
+                            .on(ground),
+                        ),
+                    )
+                },
             )
             .when(has_commits, |d| {
                 let e = entity.clone();

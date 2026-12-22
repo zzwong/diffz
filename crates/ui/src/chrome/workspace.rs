@@ -250,6 +250,7 @@ impl Workbench {
                     d.child(Icon::new(IconName::ChevronDown).size(crate::design::ICON_SIZE_SMALL))
                 })
                 .on_click(cx.listener(move |a, _, w, c| {
+                    c.stop_propagation();
                     if in_tree {
                         a.show_recents(w, c)
                     } else {
@@ -657,7 +658,7 @@ impl Workbench {
                     .id("file-picker")
                     .on_hover(cx.listener(|a, over: &bool, w, c| {
                         if !over && a.files_peek.shown() {
-                            let close = a.files_peek.hover_button(false, false);
+                            let close = a.files_peek.closing();
                             a.files_peek_hovered(close, w, c);
                         }
                     }))
@@ -670,7 +671,7 @@ impl Workbench {
                                     a.reset_files_peek();
                                     a.diff_focus.focus(w, c);
                                 } else {
-                                    a.files_peek.hover_button(true, false);
+                                    a.files_peek.open = true;
                                     a.browser.focus.focus(w, c);
                                 }
                                 c.notify();

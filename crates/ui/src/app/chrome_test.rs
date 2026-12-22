@@ -80,8 +80,8 @@ fn only_compare_snapshots_reserve_the_revision_pair(cx: &mut TestAppContext) {
                 assert_eq!(pair.size.width, *pair_width.get_or_insert(pair.size.width));
                 if title == range {
                     let prefix = cx.debug_bounds("revision-prefix").unwrap();
-                    assert!(prefix.size.width > px(0.));
-                    assert!(pair.left() - prefix.right() >= crate::design::SPACE_4);
+                    assert!(prefix.size.width >= px(120.));
+                    assert!(prefix.bottom() <= pair.top());
                 }
             } else {
                 assert!(pair.is_none(), "ordinary title: {title} ({origin})");

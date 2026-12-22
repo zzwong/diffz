@@ -443,6 +443,9 @@ impl Workbench {
                             }
                         })
                         .focus(window, cx);
+                } else if self.files_peek.shown() {
+                    self.reset_files_peek();
+                    self.diff_focus.focus(window, cx);
                 } else if self.showing_home {
                     if self.home.customize_open {
                         self.close_home_customize(window, cx);
@@ -495,6 +498,17 @@ impl Workbench {
                     if self.inspector_visible && self.context_menu {
                         self.context_menu = false;
                         self.context_selector.focus(window, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if self
+                        .filter_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                    {
+                        self.browser.filter_open = false;
+                        self.browser.focus.focus(window, cx);
                         cx.notify();
                         return;
                     }
