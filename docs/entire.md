@@ -95,6 +95,19 @@ An Entire Change in a GitHub mirror is still opened through Entire. Its number
 is not treated as a GitHub pull request number. This also matters for
 Entire-only branches that have not been forwarded to GitHub.
 
+### Review a Change
+
+Select the Change title in the **Files** sidebar to read the Trail intent
+and full description. With the sidebar hidden, choose **Files** below the
+diff to pick another file. **Mark Reviewed** and **Review** stay in the
+toolbar.
+
+In **Comments**, choose **Load** to read findings and discussions. Expand
+a finding below its line for a preview, then choose **Open** for details.
+In a narrow reader, use the gutter mark instead. To see feedback grouped by
+code version, set the **Findings** filter to **All** and expand **Stale
+findings**. Those findings stay off the current diff.
+
 ### Local repositories
 
 An existing local checkout works with Diffz's normal Git commands, regardless
@@ -146,9 +159,8 @@ does not read `.entire/metadata` or the checkpoint refs. The
   choose Load. Rows are grouped by file and show kind, author, message count and
   last activity; findings also show severity, status and Entire's stale mark.
   Selecting a row reads its messages, and a finding's suggested change is shown
-  read-only. Filters separate agents and automation from people; the default
-  shows open findings that are not stale. Choose **All** and expand **Stale
-  findings** to read earlier feedback grouped by code version.
+  read-only. Filters separate agents and automation from people. The default
+  shows open findings that are not stale.
 - Place a loaded finding on the diff when its location provably matches the
   code on screen. It shows as a gutter mark on the new side of its lines, in
   its severity's color, opens in the line panel, and is listed in the
@@ -433,8 +445,7 @@ The overview's Sessions tab shows at most ten sessions, each with its agent,
 model, last activity time (or its start time when last activity is absent),
 and a shortened ID that can be copied. The saved review keeps only those
 fields. It does not retain prompts, session display names, or full response
-objects, and it does not fetch transcripts. The tab appears only for Entire
-reviews, so GitHub, GitLab, and local reviews keep their four tabs.
+objects, and it does not fetch transcripts.
 
 One line above the list says how complete it is:
 
@@ -454,14 +465,15 @@ usable; cancelling the overall load still cancels it.
 Change detail's `url` when Entire supplies an HTTPS link on the review's host,
 and the Change address otherwise.
 
-In the Sessions tab, select a checkpoint to filter the Files tree to the paths
-it touched. Badges identify matching files.
-The panel lists paths outside the diff separately. Checkpoint metadata stays
-out of the saved review. A missing badge does not rule out unrecorded work.
+Under **Sessions**, select a row in **Checkpoints** to filter **Files** to
+the paths that checkpoint touched. Select the row again or choose **Clear**
+in the sidebar to remove the filter. Diffz lists paths outside the diff
+separately. A **session** badge means a checkpoint touched that file. A
+missing badge does not rule out unrecorded work.
 
-Reviews saved by v0.4.2 and earlier keep their session lines in the Checks
-tab and show no Sessions tab. Refreshing such a review moves the sessions into
-the tab.
+Diffz loads checkpoints separately and keeps them in memory only. Entire
+reviews saved by v0.4.2 and earlier can still show session details under
+**Checks**. Refresh the review to load the session summaries in **Sessions**.
 
 ## Verification
 
@@ -701,8 +713,9 @@ findings use an `Anchor::Lines` on the new side, or an `Anchor::File`, with sour
 `entire`. Severity `critical`, `high` or `error` maps to an error, `medium`
 or `warning` to a warning, `low` or `info` to info, and anything else to a
 note. Nothing is remapped across versions or renames, and base-side
-coordinates are never assumed. "Hide from diff" in the Comments tab removes
-the marks; the rows then end their placement with "(hidden)".
+coordinates are never assumed. **Hide from diff** in **Comments** removes
+gutter marks and inline previews. The rows still show their placement with
+"(hidden)" appended.
 
 The captured human finding on `notes.rs` has a start line and a null end
 line. Its review names the previous head even though `stale_outcome` is

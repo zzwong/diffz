@@ -179,6 +179,14 @@ The comparison used the F01 scenario from
 with amdgpu. Each build ran once for 30 seconds after settling. The profiler
 flagged background load, so this checks for periodic wakeups only.
 
+#### Reader controls on Linux
+
+On 2026-12-22, the desktop build of `07e59a9a` opened fixture F01 under
+Xvfb with Lavapipe at 1160 × 760. Hiding the sidebar with Ctrl+B kept
+**Mark Reviewed** and **Review** in place. Clicking **Files** below the
+diff opened the picker. Escape closed it, F1 opened the keyboard shortcuts,
+and Ctrl+B restored the sidebar after dismissing the shortcuts.
+
 #### Native Apple Silicon macOS validation (#247, #248)
 
 Checked on an Apple Silicon Mac (macOS `26.2`, `1920x1080 @ 60.00 Hz`, display
