@@ -6,7 +6,7 @@ pub(crate) use highlights::{Highlights, PREVIEW_LIMIT, TOKEN_LIMIT};
 mod layout;
 mod markers;
 mod navigation;
-pub(crate) use markers::Target;
+pub(crate) use markers::{InlineReview, Target};
 mod paint;
 mod rows;
 use crate::{

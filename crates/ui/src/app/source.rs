@@ -20,6 +20,19 @@ pub(super) fn excerpt_channel(
     ))
 }
 
+// Summarize only text the provider supplied. Don't parse arbitrary-sized
+// descriptions on the install path, or expose hidden Markdown comments.
+fn review_focus(snapshot: &Snapshot) -> Option<SharedString> {
+    let overview = &snapshot.overview;
+    [
+        overview.trail.as_ref().and_then(|t| t.intent.as_deref()),
+        overview.description.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|text| diffz_core::review_details::review_summary(text, 140).map(Into::into))
+}
+
 impl Active {
     // The listing can lose a file without changing the patch. Keep live row
     // handles by file ID; the handles left over belong to expired sources.
@@ -47,6 +60,7 @@ impl Active {
     ) {
         // The same patch can return with different comments on refresh.
         self.threads = diffz_core::review_details::ThreadIndex::new(&snapshot);
+        self.review_focus = review_focus(&snapshot);
         self.snapshot = snapshot;
         self.blame = Rc::new(blame);
     }
@@ -914,6 +928,7 @@ impl Workbench {
             });
         }
         self.active = Some(Active {
+            review_focus: review_focus(&opened.snapshot),
             checks_paint: diffz_core::timing::enabled().then(|| Rc::new(std::sync::Once::new())),
             installed_paint: diffz_core::timing::enabled().then(|| Rc::new(std::sync::Once::new())),
             stats: PatchStats::new(&opened.snapshot),

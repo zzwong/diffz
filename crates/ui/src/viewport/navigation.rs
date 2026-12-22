@@ -172,7 +172,8 @@ impl Viewport {
         } else if delta > 0.
             && frame.rows.last().is_some_and(|r| {
                 r.index + 1 == self.rows.len()
-                    && r.y + r.row.height <= f32::from(frame.bounds.size.height) + 0.5
+                    && r.y + r.row.height + self.inline_height(r.index)
+                        <= f32::from(frame.bounds.size.height) + 0.5
             })
         {
             1

@@ -5,7 +5,7 @@ use crate::design::{MARKER_WIDTH, Marker, severity_label};
 use diffz_core::{
     annotation::{Anchor, Annotation, Severity},
     plural::count,
-    review_details::{ThreadIndex, ThreadLocation},
+    review_details::{ThreadIndex, ThreadLocation, review_summary},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -27,6 +27,7 @@ struct Attachment {
     start: u32,
     end: u32,
     kind: Kind,
+    preview: Option<Preview>,
 }
 
 #[derive(Clone, Copy)]
@@ -100,6 +101,53 @@ impl Tally {
     }
 }
 
+#[derive(Clone)]
+enum Preview {
+    Thread(usize, usize),
+    Finding(usize),
+}
+
+impl Preview {
+    fn text(
+        &self,
+        snapshot: &Snapshot,
+        annotations: &[Annotation],
+    ) -> (SharedString, SharedString) {
+        match self {
+            Self::Thread(root, last) => {
+                let first = &snapshot.comments[*root];
+                let reply = &snapshot.comments[*last];
+                let title =
+                    review_summary(&first.body, 100).unwrap_or_else(|| "Review thread".into());
+                let body = review_summary(&reply.body, 260)
+                    .unwrap_or_else(|| "Open thread to read the message".into());
+                (title.into(), format!("{} · {body}", reply.author).into())
+            }
+            Self::Finding(index) => {
+                let finding = &annotations[*index];
+                let title = crate::review_panels::preview(&finding.title, 100);
+                let detail = finding
+                    .body
+                    .as_deref()
+                    .and_then(|text| review_summary(text, 260))
+                    .unwrap_or_else(|| crate::review_panels::preview(&finding.title, 260));
+                (
+                    format!("{} · {title}", severity_label(finding.severity)).into(),
+                    detail.into(),
+                )
+            }
+        }
+    }
+}
+
+pub(crate) struct InlineReview {
+    pub point: SourcePoint,
+    pub title: SharedString,
+    pub detail: SharedString,
+    pub expanded: bool,
+    pub bounds: Bounds<Pixels>,
+}
+
 struct Stop {
     position: Position,
     source: Source,
@@ -132,6 +180,9 @@ pub(crate) struct MarkerIndex {
     items: Vec<Attachment>,
     positions: HashMap<Source, Position>,
     stops: Vec<Stop>,
+    previews: HashMap<Position, (Source, Preview)>,
+    summaries: HashMap<Position, (SharedString, SharedString)>,
+    expanded: Option<Source>,
 }
 
 impl MarkerIndex {
@@ -170,6 +221,8 @@ impl MarkerIndex {
     pub(super) fn project(&mut self, rows: &SourceRows) {
         self.stops.clear();
         self.positions.clear();
+        self.previews.clear();
+        self.summaries.clear();
         if self.items.is_empty() {
             return;
         }
@@ -231,7 +284,30 @@ impl MarkerIndex {
                 tally,
             });
         }
+        // The two sides of unified context share a single disclosure. Keep
+        // distinct split endpoints and never repeat a range on every line.
+        for item in &self.items {
+            let Some(preview) = &item.preview else {
+                continue;
+            };
+            let source = (item.side, item.end);
+            if let Some(&position) = self.positions.get(&source) {
+                self.previews
+                    .entry(position)
+                    .or_insert_with(|| (source, preview.clone()));
+            }
+        }
     }
+
+    fn card_height(&self, source: Source) -> Pixels {
+        use crate::design::{ROW_HEIGHT, ROW_HEIGHT_TWO_LINE};
+        if self.expanded == Some(source) {
+            ROW_HEIGHT + ROW_HEIGHT_TWO_LINE
+        } else {
+            ROW_HEIGHT
+        }
+    }
+
     fn get(&self, position: Position) -> Option<&Stop> {
         self.stops
             .binary_search_by_key(&position, |s| s.position)
@@ -288,6 +364,7 @@ impl Viewport {
                 start: d.line,
                 end: d.line,
                 kind: Kind::Draft,
+                preview: None,
             });
         }
         for group in threads.groups() {
@@ -303,6 +380,10 @@ impl Viewport {
                         .unwrap_or(p.line),
                     end: p.line,
                     kind: Kind::Thread,
+                    preview: Some(Preview::Thread(
+                        group.root,
+                        *group.messages.last().unwrap_or(&group.root),
+                    )),
                 });
             }
         }
@@ -322,15 +403,134 @@ impl Viewport {
                     side: *side,
                     start: *start,
                     end: *end,
+                    preview: (n.source == diffz_core::discussion::SOURCE)
+                        .then_some(Preview::Finding(i)),
                     kind: Kind::Report(n.severity, n.source == diffz_core::discussion::SOURCE),
                 });
             }
         }
+        let previous = std::mem::take(&mut self.markers.previews);
         self.markers.items = items;
         self.markers.project(&self.rows);
+        if previous.len() != self.markers.previews.len()
+            || previous
+                .keys()
+                .any(|k| !self.markers.previews.contains_key(k))
+        {
+            self.anchor_visible_selection();
+            let affected: HashSet<_> = previous
+                .keys()
+                .chain(self.markers.previews.keys())
+                .map(|k| k.0)
+                .collect();
+            for index in affected {
+                self.refresh_inline_height(index);
+            }
+        }
         if let Some(frame) = &mut self.last {
             frame.markers.clear();
         }
+    }
+
+    pub(super) fn inline_height(&self, row: usize) -> f32 {
+        if self.markers.previews.is_empty() || px(self.width) < crate::design::FLOATING_MIN_WIDTH {
+            return 0.;
+        }
+        [false, true]
+            .into_iter()
+            .filter_map(|right| {
+                self.markers
+                    .previews
+                    .get(&(row, right))
+                    .map(|(source, _)| f32::from(self.markers.card_height(*source)))
+            })
+            .sum()
+    }
+
+    fn refresh_inline_height(&mut self, index: usize) {
+        let base = self
+            .cache
+            .get(&index)
+            .map_or(self.font_size * 1.4 + PAD * 2., |row| row.height);
+        let _ = self
+            .height_index
+            .update(index, base + self.inline_height(index));
+    }
+
+    pub(crate) fn owns_preview(&self, point: &SourcePoint) -> bool {
+        point.snapshot == self.snapshot.id
+            && point.file == self.file
+            && self
+                .markers
+                .positions
+                .get(&(point.side, point.line))
+                .is_some_and(|pos| self.markers.previews.contains_key(pos))
+    }
+
+    pub(crate) fn toggle_inline(&mut self, point: &SourcePoint) {
+        let source = (point.side, point.line);
+        let old = self.markers.expanded;
+        self.markers.expanded = (old != Some(source)).then_some(source);
+        for key in [old, Some(source)].into_iter().flatten() {
+            if let Some(&(row, _)) = self.markers.positions.get(&key) {
+                self.refresh_inline_height(row);
+            }
+        }
+    }
+
+    // The caller supplies the same immutable annotation list used to project the stops.
+    // Parse only cards intersecting this frame and reuse their text while scrolling.
+    pub(crate) fn inline_reviews(
+        &mut self,
+        frame: &Frame,
+        annotations: &[Annotation],
+    ) -> Vec<InlineReview> {
+        let mut cards = vec![];
+        if self.markers.previews.is_empty() || px(self.width) < crate::design::FLOATING_MIN_WIDTH {
+            return cards;
+        }
+        for row in &frame.rows {
+            let mut y = frame.bounds.top() + px(row.y + row.row.height);
+            for right in [false, true] {
+                let position = (row.index, right);
+                let Some((source, summary)) = self.markers.previews.get(&position) else {
+                    continue;
+                };
+                let height = self.markers.card_height(*source);
+                let width = (frame.bounds.size.width - px(BAR)).max(px(0.));
+                let bounds = Bounds::new(point(frame.bounds.left(), y), size(width, height));
+                y += height;
+                if !bounds.intersects(&frame.bounds) {
+                    continue;
+                }
+                let stop = self.markers.get(position).unwrap();
+                let multiple = (stop.tally.marker().count > 1).then(|| stop.tally.describe());
+                let (headline, detail) = self
+                    .markers
+                    .summaries
+                    .entry(position)
+                    .or_insert_with(|| summary.text(&self.snapshot, annotations))
+                    .clone();
+                let title = if let Some(description) = multiple {
+                    description.into()
+                } else {
+                    headline
+                };
+                let title = if self.split {
+                    format!("{} · {title}", source.0.span(source.1, source.1)).into()
+                } else {
+                    title
+                };
+                cards.push(InlineReview {
+                    point: self.point_at(*source),
+                    title,
+                    detail,
+                    expanded: self.markers.expanded == Some(*source),
+                    bounds,
+                });
+            }
+        }
+        cards
     }
 
     pub(crate) fn has_markers(&self) -> bool {

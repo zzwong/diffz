@@ -468,3 +468,39 @@ fn marker_reflow_minimum_window_keeps_seven_digit_targets_at_maximum_zoom(cx: &m
         });
     }
 }
+
+#[gpui_kit::test]
+fn inline_thread_expands_below_code_and_opens_the_original_thread(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    resize(cx, true);
+    let mut opened = context(&[Right], None);
+    opened.snapshot.overview.description = Some("## Change\n\nKeep **source** coordinates.".into());
+    install(&app, cx, opened);
+    let bounds = cx.debug_bounds("inline-Right-23").unwrap();
+    assert_eq!(bounds.size.height, crate::design::ROW_HEIGHT);
+    cx.update(|w, c| {
+        let v = app.read(c).viewport.as_ref().unwrap().borrow();
+        assert!(v.hit(bounds.center()).is_none());
+        assert_eq!(
+            w.find("review-focus").label(),
+            Some("Open description · Keep source coordinates.")
+        );
+    });
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.update(|w, c| w.render_frame(c));
+    let expanded = cx.debug_bounds("inline-Right-23").unwrap();
+    assert_eq!(
+        expanded.size.height,
+        bounds.size.height + crate::design::ROW_HEIGHT_TWO_LINE
+    );
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.update(|w, c| w.render_frame(c));
+    assert_eq!(cx.debug_bounds("inline-Right-23").unwrap(), bounds);
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        w.click("inline-open-Right-23", c);
+        w.render_frame(c);
+        assert_eq!(app.read(c).composer.reading_threads, [1]);
+    });
+}

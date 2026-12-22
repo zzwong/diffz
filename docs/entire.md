@@ -147,14 +147,15 @@ does not read `.entire/metadata` or the checkpoint refs. The
   last activity; findings also show severity, status and Entire's stale mark.
   Selecting a row reads its messages, and a finding's suggested change is shown
   read-only. Filters separate agents and automation from people; the default
-  shows open findings that are not stale.
+  shows open findings that are not stale. Choose **All** and expand **Stale
+  findings** to read earlier feedback grouped by code version.
 - Place a loaded finding on the diff when its location provably matches the
   code on screen. It shows as a gutter mark on the new side of its lines, in
   its severity's color, opens in the line panel, and is listed in the
   Annotations tab with the source `entire`. A file-level finding marks its
   file. Every other finding row says why it is not on the diff. Findings on the
-  whole Change stay in their own group. "Hide from diff" removes the marks
-  without moving any row, and the filters apply to the marks too. See
+  whole Change stay in their own group. **Hide from diff** removes the marks
+  and inline previews. Both follow the filters in Comments. See
   [Findings on diff lines](#findings-on-diff-lines).
 - Keep comments as local drafts, export them, or preview findings and approvals
   when you enable publishing for this launch.
@@ -674,8 +675,9 @@ A finding is placed only when every check passes:
 4. When selected text is given and not empty, it equals those rows, joined by
    newlines. A single trailing newline and CRLF endings are not differences.
 
-`stale_outcome` is not read for placement. Placed findings use the annotation
-path: an `Anchor::Lines` on the new side, or an `Anchor::File`, with source
+Placement checks the location independently of `stale_outcome`. Diffz omits
+stale findings from the diff even when their lines still match. Other placed
+findings use an `Anchor::Lines` on the new side, or an `Anchor::File`, with source
 `entire`. Severity `critical`, `high` or `error` maps to an error, `medium`
 or `warning` to a warning, `low` or `info` to info, and anything else to a
 note. Nothing is remapped across versions or renames, and base-side

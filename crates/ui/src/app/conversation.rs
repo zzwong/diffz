@@ -11,6 +11,12 @@ use diffz_core::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub(crate) fn stale(row: &ConversationRow) -> bool {
+    row.finding
+        .as_ref()
+        .is_some_and(|f| f.stale_outcome == "stale")
+}
+
 fn discussion_time(value: &str) -> Option<OffsetDateTime> {
     // The parser accepts any separator. Keep the space used by older
     // summaries as well as the RFC 3339 delimiters.
@@ -66,6 +72,7 @@ pub(crate) struct Conversation {
     /// Placed findings stay off the gutter, file badges and Annotations tab.
     /// Kept across installs, like the filters.
     pub marks_hidden: bool,
+    pub stale_open: bool,
 }
 impl Drop for Conversation {
     fn drop(&mut self) {
@@ -79,6 +86,7 @@ impl Conversation {
         self.thread_cancel.cancel();
         self.generation += 1;
         self.list = Load::NotLoaded;
+        self.stale_open = false;
         self.thread = Load::NotLoaded;
         self.selected = None;
         self.page = 0;
@@ -226,6 +234,7 @@ impl Conversation {
         }
         self.visible()
             .into_iter()
+            .filter(|(_, row)| !stale(row))
             .filter_map(|(_, row)| annotation(row))
             .collect()
     }
@@ -1321,6 +1330,37 @@ pub(super) mod workbench_tests {
         let mut rows = conversation(&findings, &discussions);
         place_rows(&mut rows, &findings.versions, snapshot, &head);
         super::Rows { rows, more: false }
+    }
+
+    #[gpui_kit::test]
+    fn stale_findings_stay_off_the_diff_even_when_expanded(cx: &mut TestAppContext) {
+        use crate::app::rich_ownership_test::rooted_workbench;
+        use crate::review_panels::ContextKind;
+        use diffz_core::discussion::FindingFilter;
+        let (app, v) = rooted_workbench(cx);
+        v.update(|w, c| {
+            app.update(c, |a, c| {
+                let review = entire_review();
+                let mut entries = placed(&review.snapshot);
+                for row in &mut entries.rows {
+                    row.finding.as_mut().unwrap().stale_outcome = "stale".into();
+                }
+                a.install(review, vec![], c);
+                a.inspector_visible = true;
+                a.conversation.list = Load::Loaded(entries);
+                a.conversation.findings = FindingFilter::All;
+                a.choose_kind(ContextKind::Comments, w, c);
+            });
+            w.render_frame(c);
+            assert!(w.try_find(("entire-conversation-row", 0usize)).is_none());
+            w.click("stale-findings", c);
+            w.render_frame(c);
+            assert!(w.try_find(("entire-conversation-row", 0usize)).is_some());
+            assert!(app.read(c).conversation.annotations().is_empty());
+            w.click("stale-findings", c);
+            w.render_frame(c);
+            assert!(w.try_find(("entire-conversation-row", 0usize)).is_none());
+        });
     }
 
     #[gpui_kit::test]

@@ -12,6 +12,7 @@ use gpui_kit::{prelude::*, *};
 mod command_handlers;
 mod file_panel;
 mod files_peek;
+mod inline;
 mod render;
 
 pub use files_peek::FilesPeek;
@@ -430,6 +431,8 @@ impl Workbench {
             view.marker_width = Some(self.diff_pane_width(window));
         }
         let source = self.line_context.as_ref().map(|s| s.end.clone());
+        let owner = cx.entity().downgrade();
+        let annotations = self.annotations.clone();
         let measure = v.clone();
         let paint = v.clone();
         let skin = self.skin();
@@ -664,7 +667,7 @@ impl Workbench {
             )
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         let mut view = measure.borrow_mut();
                         let visible = view.marker_visible();
                         let frame = view.frame(bounds, window);
@@ -680,16 +683,43 @@ impl Workbench {
                                 target.row.report(bounds);
                             }
                         }
-                        frame
+                        let cards = view.inline_reviews(&frame, &annotations);
+                        drop(view);
+                        let elements =
+                            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                cards
+                                    .into_iter()
+                                    .map(|card| {
+                                        let bounds = card.bounds;
+                                        let mut element = inline::card(card, owner.clone(), skin);
+                                        element.layout_as_root(
+                                            size(
+                                                bounds.size.width.into(),
+                                                bounds.size.height.into(),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                        element.prepaint_at(bounds.origin, window, cx);
+                                        element
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                        (frame, elements)
                     },
-                    move |_, frame, window, cx| {
+                    move |_, (frame, elements), window, cx| {
                         // Color changes do not affect the geometry measured above.
                         paint.borrow_mut().install_highlight();
                         window.with_content_mask(
                             Some(ContentMask {
                                 bounds: frame.bounds,
                             }),
-                            |window| paint.borrow().paint(&frame, skin, window, cx),
+                            |window| {
+                                paint.borrow().paint(&frame, skin, window, cx);
+                                for mut element in elements {
+                                    element.paint(window, cx);
+                                }
+                            },
                         );
                     },
                 )
