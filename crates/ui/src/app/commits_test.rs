@@ -542,9 +542,9 @@ fn tree_tab_return_reveals_the_unique_last_file(cx: &mut TestAppContext) {
         assert_eq!(tree.cursor, tree.rows.len() - 1);
         tree.rows[tree.cursor].file.clone().unwrap()
     });
-    cx.simulate_keystrokes("tab tab tab tab tab");
+    cx.simulate_keystrokes("tab tab tab tab tab tab");
     cx.update(|w, cx| check_open(view.read(cx), w, 0));
-    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab");
+    cx.simulate_keystrokes("shift-tab shift-tab shift-tab shift-tab shift-tab shift-tab");
     cx.update(|w, cx| {
         let app = view.read(cx);
         let tree = &app.browser;

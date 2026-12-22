@@ -101,6 +101,22 @@ impl From<AppIcon> for Icon {
         Icon::default().path(icon.path())
     }
 }
+// The component bundle only includes the glyphs used by Kit itself.
+gpui_kit::assets::icon_assets!(
+    ReaderIcons,
+    [
+        House,
+        Clock,
+        Command,
+        GitPullRequest,
+        GitBranch,
+        Layers,
+        Box,
+        List,
+        SquareCheck
+    ]
+);
+
 /// Asset source for the app: diffz's icons win, gpui-kit's fill in the rest.
 pub struct Assets;
 impl AssetSource for Assets {
@@ -136,10 +152,17 @@ impl AssetSource for Assets {
         if let Some(bytes) = comment_icon {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
+        if let Some(bytes) = ReaderIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
         gpui_kit::assets::Assets.load(path)
     }
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        gpui_kit::assets::Assets.list(path)
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ReaderIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 }
 
@@ -154,6 +177,30 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|| panic!("{}", icon.path()));
             assert!(bytes.starts_with(b"<svg"), "{}", icon.path());
+        }
+    }
+    #[test]
+    fn reader_icons_are_bundled() {
+        use gpui_kit::assets::IconName::*;
+        for icon in [
+            House,
+            Clock,
+            Command,
+            GitPullRequest,
+            GitBranch,
+            Layers,
+            Box,
+            List,
+            SquareCheck,
+            Square,
+            Eye,
+            EyeOff,
+            Inbox,
+            PanelRight,
+            Ellipsis,
+        ] {
+            let path = icon.path();
+            assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }
     }
     #[test]

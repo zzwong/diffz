@@ -671,7 +671,14 @@ impl Workbench {
         } else {
             0.
         };
-        (window.viewport_size().width - px(files + inspector)).max(px(0.))
+        (window.viewport_size().width
+            - px(files + inspector)
+            - if self.inspector_visible {
+                px(0.)
+            } else {
+                crate::design::reader_inset(self.files_visible)
+            })
+        .max(px(0.))
     }
 
     pub(crate) fn run_media_jobs(

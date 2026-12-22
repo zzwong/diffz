@@ -971,10 +971,12 @@ and a new kind of list copies it.
 ## Review scope
 
 GitHub pull requests and local Git comparisons have a Quiet **Everything…**
-button in the title bar. When badges and counts crowd the title and author,
-the button reads **All…** and Home and Open use their icons. In the diff,
-S opens Review Scope even on other sources, where the picker explains why
-the choices are unavailable.
+button under the review title in the Files sidebar. It reads **All…** in a
+narrow sidebar. **Mark Reviewed** and **Review** stay in the reader toolbar.
+When the sidebar is hidden, file navigation and progress sit below the diff.
+**Files** opens the same transient tree as hovering over the sidebar toggle.
+In the diff, S opens Review Scope even on other sources, where the picker
+explains why the choices are unavailable.
 
 The picker uses the same modal and arrow-driven rows as the command
 palette. Everything stays available. A disabled row explains why the other

@@ -138,7 +138,7 @@ fn hidden_ready_card_opens_on_the_first_press_without_rereading(cx: &mut TestApp
             (Side::Left, "media-card-before", "enter", -1000.),
             (Side::Right, "media-card-after", "space", 1000.),
         ] {
-            cx.simulate_resize(size(px(900.), px(540.)));
+            cx.simulate_resize(size(px(900.), px(475.)));
             if side == Side::Right {
                 cx.simulate_keystrokes("tab");
             }
@@ -377,7 +377,10 @@ fn reader_copy_fits_one_sided_refusals_across_the_stack_breakpoint(cx: &mut Test
             });
             // One pixel either side of stacking and of two 320 px columns.
             for width in [519., 520., 687., 688.] {
-                cx.simulate_resize(size(px(282. + width), px(520.)));
+                cx.simulate_resize(size(
+                    px(282. + width) + crate::design::reader_inset(true),
+                    px(425.),
+                ));
                 paint_cards(&mut cx);
                 cx.update(|w, c| assert!(view.read(c).media.card_focus(side).is_focused(w)));
                 let pane = cx.debug_bounds("comparison-cards").unwrap();
@@ -648,6 +651,7 @@ fn a_ready_file_press_cannot_survive_an_interruption(cx: &mut TestAppContext) {
 fn clipped_card_opens_but_a_modal_still_blocks_it(cx: &mut TestAppContext) {
     use gpui_kit::{ScrollDelta, ScrollEvent, point};
     let (view, mut cx) = narrow(cx);
+    cx.simulate_resize(size(px(900.), px(520.)));
     cx.simulate_keystrokes("tab");
     let pane = cx.debug_bounds("comparison-cards").unwrap();
     cx.simulate_event(ScrollEvent {

@@ -295,7 +295,7 @@ fn covered_group(cx: &mut TestAppContext, key: &'static str, during: bool) {
         }
         crate::design::watch_tip(w, c)
     });
-    hover_tip(v, 640., 533.);
+    hover_tip(v, 640., 569.);
     v.update(|w, c| {
         let label = w.find(GROUP).bounds();
         assert!(
@@ -348,7 +348,8 @@ fn summary_shortcuts_follow_keyboard_focus_even_under_a_tooltip(cx: &mut TestApp
             settle(w, c);
             crate::design::watch_tip(w, c)
         });
-        hover_tip(v, 880., 87.);
+        let close = v.update(|w, _| w.find("close").bounds().center());
+        hover_tip(v, f32::from(close.x), f32::from(close.y));
         v.update(|w, c| {
             let bounds = tip.get().unwrap();
             assert!(bounds.intersects(&w.find("summary-annotations").bounds()));

@@ -78,12 +78,15 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- The Files panel shows a short excerpt from Trail intent or the review
-  description when available. Select **Review focus** to read the full text.
-  The toolbar shows review progress and narrow file rows keep more space for
-  paths.
-- Expand a line thread or an Entire finding below its source line, then
-  choose **Open** for the full review controls. Narrow readers keep the
+- The Files sidebar groups the review title, scope, and progress. Select the
+  title to read the full description or Trail intent. **Mark Reviewed** and
+  **Review** stay in the toolbar when the sidebar is hidden. Use **Files**
+  below the diff to pick another file, or the arrows to step through the
+  filtered list. The toolbar’s **…** opens the command palette, including
+  text size controls.
+- Expand a line thread or an Entire finding below its source line. Threads
+  show who started the discussion and who replied last. Choose **Open**
+  for the full review controls. Narrow readers keep the
   gutter controls. In **Comments**, choose **All** and expand **Stale
   findings** to see earlier feedback grouped by code version.
 

@@ -32,7 +32,7 @@ fn mouse_appearance_returns_keys_to_the_diff_tree_or_home(cx: &mut TestAppContex
     });
     cx.simulate_keystrokes("escape");
     for home in [false, true] {
-        let opener = cx.update(|w, c| {
+        let (opener, button) = cx.update(|w, c| {
             view.update(c, |a, c| {
                 if home {
                     a.command(Command::Home, w, c);
@@ -41,7 +41,7 @@ fn mouse_appearance_returns_keys_to_the_diff_tree_or_home(cx: &mut TestAppContex
                 }
             });
             w.render_frame(c);
-            w.focused(c).unwrap()
+            (w.focused(c).unwrap(), w.find("themes").bounds().center())
         });
         cx.simulate_click(button, Default::default());
         cx.update(|_, c| assert_eq!(view.read(c).panel, Panel::Themes));

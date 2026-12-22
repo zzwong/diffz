@@ -74,14 +74,28 @@ impl Render for Workbench {
         }
         let skin = self.skin();
         // A floating inspector covers the image cards but starts below the toolbar.
-        let mut toolbar_width = f32::from(self.diff_pane_width(window));
         let inline_lenses = self.inline_lenses(window);
-        if inspector_floats && !inline_lenses {
-            toolbar_width += self.overview_width;
+        let reader = !self.showing_home && !scoped;
+        let titlebar = self.topbar(window, cx);
+        let mut source = div()
+            .v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(reader, |d| d.bg(skin.base))
+            .when(reader && !self.inspector_visible, |d| {
+                d.rounded_b(crate::design::RADIUS_LG)
+                    .overflow_hidden()
+                    .border_x_1()
+                    .border_b_1()
+                    .border_color(skin.border)
+                    .when(!self.files_visible, |d| d.ml(SPACE_8))
+                    .mr(SPACE_8)
+                    .when(self.files_visible, |d| d.mb(SPACE_8))
+            });
+        if scoped {
+            source = source.child(self.toolbar(f32::from(self.diff_pane_width(window)), cx).0);
         }
-        let (toolbar, toolbar_height) = self.toolbar(toolbar_width, cx);
-        let titlebar = self.topbar(window, toolbar_height, cx);
-        let mut source = div().v_flex().flex_1().min_w_0().min_h_0().child(toolbar);
         let page = Ground::Base;
         if self.finding() {
             let (index, hits) = self
@@ -212,6 +226,12 @@ impl Render for Workbench {
             && self.shown_kind() == crate::review_panels::ContextKind::Lenses
             && self.lenses.open;
         if exploring {
+            let toolbar_width = f32::from(self.diff_pane_width(window))
+                + if inspector_floats && !inline_lenses {
+                    self.overview_width
+                } else {
+                    0.
+                };
             source = source.child(self.lens_body(toolbar_width, inspector_floats, cx));
         } else if !scoped && let Some(bar) = self.lens_bar(cx) {
             source = source.child(bar);
@@ -279,9 +299,7 @@ impl Render for Workbench {
                     div()
                         .debug_selector(|| "inspector-overlay".into())
                         .absolute()
-                        // Below the toolbar, so the toolbar's buttons, which include the
-                        // one that closes this panel, stay in reach at the narrowest window.
-                        .top(toolbar_height)
+                        .top_0()
                         .bottom_0()
                         .right_0()
                         .w(px(self.overview_width))
@@ -417,7 +435,11 @@ impl Render for Workbench {
             .relative()
             .v_flex()
             .size_full()
-            .bg(skin.base)
+            .bg(if reader {
+                skin.reader_rail().surface
+            } else {
+                skin.base
+            })
             .text_color(skin.text)
             .ty(Ty::Body)
             .capture_action(

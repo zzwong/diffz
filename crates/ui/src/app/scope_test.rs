@@ -1008,8 +1008,12 @@ fn check_scope_button(app: &Entity<Workbench>, cx: &mut VisualTestContext) {
             assert!(scope.visible());
             assert_eq!(scope.label(), Some("Review scope: Everything"));
             let ring = scope.bounds().dilate(px(3.));
-            assert!(ring.left() >= w.find("files").bounds().right() + px(3.));
-            assert!(ring.right() <= w.find("source-chip").bounds().left());
+            assert!(ring.left() >= px(0.));
+            assert!(ring.top() >= w.find("review-title").bounds().bottom());
+            assert!(ring.bottom() <= w.find("search-files").bounds().top());
+            if let Some(author) = w.try_find("review-author") {
+                assert!(ring.right() <= author.bounds().left());
+            }
             assert!(w.find("review-title").visible());
             scope.bounds().center()
         });

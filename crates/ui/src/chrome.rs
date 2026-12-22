@@ -1,6 +1,7 @@
 mod files;
 #[cfg(test)]
 pub(crate) mod node_count;
+mod workspace;
 use crate::commands::tip;
 use crate::icons::AppIcon;
 use crate::{
@@ -14,7 +15,8 @@ use crate::{
     theme::{Ground, Ink, Skin, Tone},
 };
 use diffz_core::domain::{LocalCapture, RemoteTarget, Snapshot};
-use gpui_kit::component::{Icon, IconName, StyledExt, TitleBar};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, StyledExt, TitleBar};
 use gpui_kit::{prelude::*, *};
 
 // Saved comparisons predate LocalRepository. LocalGit also recorded both full
@@ -42,6 +44,16 @@ fn legacy_git_range(origin: &str, from: &str, to: &str) -> bool {
 
 fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
     let text = snapshot.title.as_str();
+    // The providers append the review identity. It already appears above
+    // the title. Never split an arbitrary middle dot in a user's title.
+    if let Some(remote) = &snapshot.remote {
+        let name = workspace::identity(snapshot);
+        let suffix = match &remote.entire {
+            Some(target) => format!(" · {}/{name}", target.forge),
+            None => format!(" · {name}"),
+        };
+        return ReviewTitle::Text(text.strip_suffix(&suffix).unwrap_or(text));
+    }
     // Only a local comparison appends a pair of object IDs. The path and ref
     // names before that suffix can contain the same separators.
     if let Some((left, to)) = text.rsplit_once(" → ")
@@ -69,49 +81,6 @@ pub(crate) struct BylinePress {
     enter: bool,
     space: bool,
     pointer: bool,
-}
-
-fn review_heading(
-    title: ReviewTitle<'_>,
-    author: Option<SharedString>,
-    skin: Skin,
-    toolbar_height: Pixels,
-    tip_context: u64,
-    allow_tip: bool,
-) -> impl IntoElement {
-    let fill = skin.ground(Ground::Surface);
-    // Only the space left after badges, counts and actions is shared. A short
-    // byline takes its natural width; a long one leaves most of it to the title.
-    div()
-        .id(("review-heading", tip_context))
-        .h_flex()
-        .flex_1()
-        .min_w_0()
-        .gap(SPACE_8)
-        .child(
-            review_title("review-title", title, skin.ink(Ink::Text, fill))
-                .test_support()
-                .flex_1(),
-        )
-        .when_some(author, |row, author| {
-            let label = SharedString::from(format!("by {author}"));
-            row.child(
-                div()
-                    .id("review-author")
-                    .role(Role::Label)
-                    .aria_label(label.clone())
-                    .min_w_0()
-                    .max_w(relative(0.4))
-                    .truncate()
-                    .ty(Ty::Caption)
-                    .text_color(skin.ink(Ink::Muted, fill))
-                    .child(label)
-                    .when(allow_tip, |el| {
-                        with_title_bar_tooltip(el, author, skin, toolbar_height)
-                    })
-                    .test_support(),
-            )
-        })
 }
 
 fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
@@ -289,45 +258,14 @@ impl Workbench {
                 || window.focused(cx).is_none())
     }
 
-    pub(crate) fn topbar(
-        &self,
-        window: &Window,
-        toolbar_height: Pixels,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(crate) fn topbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let bar = Ground::Surface;
-        let title = self
-            .active
-            .as_ref()
-            .map_or(ReviewTitle::Text("diffz"), |a| snapshot_title(&a.snapshot));
-        let remote = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.remote.as_ref());
-        let source = source_label(remote);
-        let state = state_chip(remote);
-        let author = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.overview.author.clone())
-            .map(SharedString::from);
-        let decision = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.overview.decision);
+        if !self.showing_home && !self.scoped() {
+            return self.reader_bar(window, cx);
+        }
         let scope = self.scope.display.as_ref();
         let totals = self.displayed_stats().map(|stats| stats.totals);
-        // GPUI retains the hover timer and the positioned card by element ID.
-        // A new layout or review must not reuse either one.
-        let tip_context = gpui_kit::hash(&(
-            self.active.as_ref().map(|a| &a.snapshot.id),
-            &author,
-            window.viewport_size(),
-            toolbar_height,
-            self.inspector_visible,
-            self.dark,
-        ));
         let mut titlebar = TitleBar::new();
         if let Some(inset) = titlebar_left_inset(cfg!(target_os = "macos"), window.is_fullscreen())
         {
@@ -404,7 +342,7 @@ impl Workbench {
                             .when_some(totals, |el, (adds, dels)| {
                                 el.child(line_counts(adds, dels, skin, bar))
                             })
-                    } else if self.showing_home {
+                    } else {
                         let last_title = self.active.as_ref().map(|a| a.snapshot.title.clone());
                         div()
                             .absolute()
@@ -464,156 +402,59 @@ impl Workbench {
                                     cx.listener(|a, _, w, c| a.command(Command::Refresh, w, c)),
                                 ),
                             )
-                    } else {
-                        let has_scope = self.active.as_ref().is_some_and(|a| {
-                            scope::github_pr(&a.snapshot) || scope::local_compare(&a.snapshot)
-                        });
-                        // Budget for the full actions, source and totals, plus 120 px
-                        // each for window controls and the heading. Include badge gaps.
-                        let mut needed = 450. + 120. + 120. + totals.map_or(0., extra_digits);
-                        if state.is_some() {
-                            needed += 70.;
-                        }
-                        if decision.is_some() {
-                            needed += 140.;
-                        }
-                        let compact = has_scope && f32::from(window.viewport_size().width) < needed;
-                        let home = if compact {
-                            icon_button("reader-home", AppIcon::ArrowLeft, "Home", skin)
-                                .style(ButtonStyle::Quiet)
-                                .on(bar)
-                        } else {
-                            bar_button("reader-home", "Home", skin, bar).icon(AppIcon::ArrowLeft)
-                        };
-                        let open = if compact {
-                            icon_button("open", IconName::FolderOpen, "Open", skin)
-                                .style(ButtonStyle::Quiet)
-                                .on(bar)
-                        } else {
-                            bar_button("open", "Open", skin, bar)
-                        };
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .h_flex()
-                            .gap(SPACE_8)
-                            .pr(SPACE_8)
-                            .child(
-                                home.tooltip("Back to Home")
-                                    .tooltip_below_next_bar()
-                                    .on_click(
-                                        cx.listener(|a, _, w, c| a.command(Command::Home, w, c)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("files-hover")
-                                    .flex_shrink_0()
-                                    .on_hover(cx.listener(|a, hovered: &bool, w, c| {
-                                        let close =
-                                            a.files_peek.hover_button(*hovered, a.files_visible);
-                                        a.files_peek_hovered(close, w, c);
-                                    }))
-                                    .child(
-                                        // Active only while pinned open: a hover peek
-                                        // is transient, and a click there pins it.
-                                        bar_toggle(
-                                            "files",
-                                            IconName::PanelLeft,
-                                            "Toggle file tree",
-                                            self.files_visible,
-                                            skin,
-                                            bar,
-                                        )
-                                        .tooltip(tip("Toggle file tree", Command::Files))
-                                        .tooltip_below_next_bar()
-                                        .on_click(
-                                            cx.listener(|a, _, w, c| {
-                                                a.command(Command::Files, w, c)
-                                            }),
-                                        ),
-                                    ),
-                            )
-                            .when(has_scope, |d| {
-                                let label = if compact { "All…" } else { "Everything…" };
-                                let name = "Review scope: Everything";
-                                d.child(
-                                    bar_button("review-scope", label, skin, bar)
-                                        .a11y_label(name)
-                                        // A pending hover can otherwise cover the picker title.
-                                        .when(self.panel == Panel::None, |b| {
-                                            b.tooltip(tip(name, Command::Scope))
-                                                .tooltip_below_next_bar()
-                                        })
-                                        .focus_handle(&self.scope_focus)
-                                        .on_click(
-                                            cx.listener(|a, _, w, c| a.scope_from_title(w, c)),
-                                        ),
-                                )
-                            })
-                            .child(chip("source-chip", source, None, skin, bar).test_support())
-                            .when_some(state, |d, (label, tone)| {
-                                d.child(chip("state-chip", label, tone, skin, bar).test_support())
-                            })
-                            .child(review_heading(
-                                title,
-                                author,
-                                skin,
-                                toolbar_height,
-                                tip_context,
-                                self.allow_byline_tip(window, cx),
-                            ))
-                            .when_some(decision, |d, decision| {
-                                use diffz_core::review_details::ReviewDecision;
-                                let tone = match decision {
-                                    ReviewDecision::Approved => Tone::Ok,
-                                    ReviewDecision::ChangesRequested => Tone::Danger,
-                                };
-                                d.child(
-                                    chip("decision-chip", decision.label(), Some(tone), skin, bar)
-                                        .test_support(),
-                                )
-                            })
-                            .when_some(totals, |d, (adds, dels)| {
-                                d.child(
-                                    line_counts(adds, dels, skin, bar)
-                                        .id("review-counts")
-                                        .test_support(),
-                                )
-                            })
-                            .child(
-                                open.tooltip(tip("Open source", Command::Open))
-                                    .tooltip_below_next_bar()
-                                    .on_click(
-                                        cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
-                                    ),
-                            )
-                            .child(
-                                button("preview", "Review", skin)
-                                    .style(ButtonStyle::Primary)
-                                    .on(bar)
-                                    .tooltip(tip(
-                                        "Review summary and local drafts",
-                                        Command::Preview,
-                                    ))
-                                    .tooltip_below_next_bar()
-                                    .on_click(
-                                        cx.listener(|a, _, w, c| a.command(Command::Preview, w, c)),
-                                    ),
-                            )
                     }),
             )
             .into_any_element()
     }
+    fn reviewed_button(&self, reviewed: bool, cx: &mut Context<Self>) -> crate::design::Button {
+        let skin = self.skin();
+        let bar = Ground::Surface;
+        bar_button(
+            // GPUI keeps a pending or visible tooltip for the lifetime of its element ID.
+            if reviewed {
+                "unmark-reviewed"
+            } else {
+                "mark-reviewed"
+            },
+            if reviewed {
+                "Reviewed"
+            } else {
+                "Mark Reviewed"
+            },
+            skin,
+            bar,
+        )
+        .focus_handle(&self.reviewed_focus)
+        .selected(reviewed)
+        .icon(if reviewed {
+            IconName::SquareCheck
+        } else {
+            IconName::Square
+        })
+        .a11y_label(if reviewed {
+            "Mark file unreviewed"
+        } else {
+            "Mark file reviewed"
+        })
+        .tooltip(if reviewed {
+            "Mark this file unreviewed · Space in the file tree"
+        } else {
+            "Mark reviewed and go to the next unreviewed file · Space in the file tree"
+        })
+        .on_click(cx.listener(|a, _, _, c| a.toggle_reviewed(c)))
+    }
+
     pub(crate) fn toolbar(&self, width: f32, cx: &mut Context<Self>) -> (AnyElement, Pixels) {
         let display = self.scope.display.as_ref();
         if display.is_some() && self.displayed_viewport().is_none() {
             return (div().into_any_element(), px(0.));
         }
         let skin = self.skin();
-        let bar = Ground::Base;
+        let bar = if display.is_none() {
+            Ground::Surface
+        } else {
+            Ground::Base
+        };
         let ink = |ink: Ink| skin.ink(ink, skin.ground(bar));
         let (wrap, split, font, path, moved, counts) = self
             .displayed_viewport()
@@ -642,12 +483,9 @@ impl Workbench {
             .as_ref()
             .zip(self.viewport.as_ref())
             .is_some_and(|(a, v)| a.view.preferences.reviewed(&v.borrow().file));
-        let kinds = self
-            .available_kinds()
-            .iter()
-            .map(|kind| kind.label().to_lowercase())
-            .collect::<Vec<_>>();
-        let context_tip = format!("Toggle context panel: {}", kinds.join(", "));
+        let reader = display.is_none();
+        let hidden = reader && !self.files_visible;
+
         // Reserve a readable filename beside the non-shrinking controls. Prose adds up to
         // two buttons, and wide counts can otherwise consume the remaining path slot.
         let extra = if prose {
@@ -656,9 +494,13 @@ impl Workbench {
             0.
         };
         let controls_width = 360. + extra + counts.map_or(0., extra_digits);
-        let full = self.active.as_ref().filter(|_| display.is_none());
-        let progress_extra = full.map_or(0., |a| extra_digits(a.progress) + f32::from(SPACE_8));
-        let stacked = width < controls_width + 220. + progress_extra;
+        let stacked = width
+            < controls_width
+                + if reader {
+                    if hidden { 310. } else { 150. }
+                } else {
+                    220.
+                };
         let height = if stacked { BAR_HEIGHT * 2. } else { BAR_HEIGHT };
         let (directory, filename) = path.split_at(path.rfind('/').map_or(0, |i| i + 1));
         let details = div()
@@ -667,6 +509,18 @@ impl Workbench {
             .min_w_0()
             .flex_1()
             .when(stacked, |d| d.w_full())
+            .when(hidden, |d| {
+                d.child(self.files_toggle(cx)).when(width > 540., |d| {
+                    d.child(
+                        div()
+                            .max_w(px(175.))
+                            .h_flex()
+                            .min_w_0()
+                            .child(self.review_identity(false, cx)),
+                    )
+                    .child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_4).bg(skin.border))
+                })
+            })
             .when_some(display, |d, display| {
                 d.child(
                     bar_toggle(
@@ -681,6 +535,15 @@ impl Workbench {
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Files, w, c))),
                 )
             })
+            .when(reader && !path.is_empty(), |d| {
+                d.child(
+                    crate::design::FileIcon::new(self.settings.file_icon_color, true, false).draw(
+                        AppIcon::for_path(&path),
+                        ink(Ink::Muted),
+                        skin,
+                    ),
+                )
+            })
             .child(match moved.as_ref().filter(|_| !stacked) {
                 Some(m) => {
                     let dim = ink(Ink::Faint);
@@ -689,7 +552,6 @@ impl Workbench {
                         .debug_selector(|| "toolbar-path".into())
                         .aria_label(m.plain())
                         .h_flex()
-                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -710,7 +572,6 @@ impl Workbench {
                         .child(div().child(m.new.clone()))
                         .when(m.folded(), |d| d.child(div().text_color(dim).child("}")))
                         .child(div().flex_shrink_0().child(m.suffix.clone()))
-                        .when(full.is_some(), |d| d.mr(SPACE_8))
                         .into_any_element()
                 }
                 None => div()
@@ -719,7 +580,6 @@ impl Workbench {
                     .role(Role::Label)
                     .aria_label(moved.map_or_else(|| path.clone(), |m| m.plain()))
                     .h_flex()
-                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -728,7 +588,13 @@ impl Workbench {
                     .text_color(ink(Ink::Text))
                     // As in the tree, shed the directory before shortening the filename.
                     .when(!directory.is_empty(), |d| {
-                        d.child(div().min_w_0().truncate().child(directory.to_owned()))
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(ink(Ink::Muted))
+                                .child(format!("{} / ", directory.trim_end_matches('/'))),
+                        )
                     })
                     .child(
                         div()
@@ -738,66 +604,27 @@ impl Workbench {
                             .min_w_0()
                             .overflow_hidden()
                             .text_ellipsis_middle()
+                            .ty(Ty::BodyMedium)
                             .child(filename.to_owned()),
                     )
-                    .when(full.is_some(), |d| d.mr(SPACE_8))
                     .into_any_element(),
             })
-            .when_some(full, |d, active| {
-                let (done, total) = active.progress;
-                let label = format!("{done}/{total} reviewed");
-                d.child(
-                    div()
-                        .id("review-progress")
-                        .debug_selector(|| "review-progress".into())
-                        .role(Role::Label)
-                        .aria_label(label.clone())
-                        .flex_shrink_0()
-                        .ty(Ty::Caption)
-                        .text_color(ink(Ink::Muted))
-                        .child(label),
-                )
-            })
-            .when(display.is_none(), |d| {
-                d.child(
-                    bar_button(
-                        // GPUI keeps a pending or visible tooltip for the lifetime of its element ID.
-                        if reviewed {
-                            "unmark-reviewed"
-                        } else {
-                            "mark-reviewed"
-                        },
-                        if reviewed {
-                            "Reviewed"
-                        } else {
-                            "Mark Reviewed"
-                        },
-                        skin,
-                        bar,
-                    )
-                    .focus_handle(&self.reviewed_focus)
-                    .selected(reviewed)
-                    .when(reviewed, |b| b.icon(IconName::Check))
-                    .a11y_label(if reviewed {
-                        "Mark file unreviewed"
-                    } else {
-                        "Mark file reviewed"
-                    })
-                    .tooltip(if reviewed {
-                        "Mark this file unreviewed · Space in the file tree"
-                    } else {
-                        "Mark reviewed and go to the next unreviewed file · Space in the file tree"
-                    })
-                    .on_click(cx.listener(|a, _, _, c| a.toggle_reviewed(c))),
-                )
-            });
+            .when_some(
+                counts.filter(|_| reader && width >= controls_width),
+                |d, (adds, dels)| d.child(line_counts(adds, dels, skin, bar).ml(SPACE_4)),
+            )
+            .child(div().flex_1())
+            .when(reader, |d| d.child(self.reviewed_button(reviewed, cx)));
         let controls = div()
             .h_flex()
             .gap(SPACE_4)
             .flex_shrink_0()
             .when(stacked, |d| d.w_full().h(BAR_HEIGHT).justify_end())
+            .when(reader && !stacked, |d| {
+                d.child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_4).bg(skin.border))
+            })
             .when_some(
-                counts.filter(|_| width >= controls_width),
+                counts.filter(|_| !reader && width >= controls_width),
                 |b, (adds, dels)| b.child(line_counts(adds, dels, skin, bar)),
             )
             .child(
@@ -902,27 +729,29 @@ impl Workbench {
                     )
                 })
             })
-            .when(width >= 360., |d| {
-                d.child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_8).bg(skin.border))
+            .when(!reader, |d| {
+                d.when(width >= 360., |d| {
+                    d.child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_8).bg(skin.border))
+                })
+                .child(
+                    bar_button("smaller", "−", skin, bar)
+                        .a11y_label("Smaller code text")
+                        .tooltip(tip("Smaller code text", Command::ZoomOut))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::ZoomOut, w, c))),
+                )
+                .child(
+                    div()
+                        .ty(Ty::Caption)
+                        .text_color(ink(Ink::Muted))
+                        .child(format!("{font:.0}")),
+                )
+                .child(
+                    bar_button("larger", "+", skin, bar)
+                        .a11y_label("Larger code text")
+                        .tooltip(tip("Larger code text", Command::ZoomIn))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::ZoomIn, w, c))),
+                )
             })
-            .child(
-                bar_button("smaller", "−", skin, bar)
-                    .a11y_label("Smaller code text")
-                    .tooltip(tip("Smaller code text", Command::ZoomOut))
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::ZoomOut, w, c))),
-            )
-            .child(
-                div()
-                    .ty(Ty::Caption)
-                    .text_color(ink(Ink::Muted))
-                    .child(format!("{font:.0}")),
-            )
-            .child(
-                bar_button("larger", "+", skin, bar)
-                    .a11y_label("Larger code text")
-                    .tooltip(tip("Larger code text", Command::ZoomIn))
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::ZoomIn, w, c))),
-            )
             .child(
                 icon_button("find", IconName::Search, "Find in diff", skin)
                     .style(ButtonStyle::Quiet)
@@ -930,31 +759,37 @@ impl Workbench {
                     .tooltip(tip("Find in diff", Command::Find))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Find, w, c))),
             )
-            .when(display.is_none(), |d| {
-                d.child(
-                    div()
-                        .debug_selector(|| "toolbar-overview".into())
-                        .flex_shrink_0()
-                        .child(
-                            bar_button("notes", "Overview", skin, bar)
-                                .tooltip(tip(&context_tip, Command::Inspector))
-                                .on_click(
-                                    cx.listener(|a, _, w, c| a.command(Command::Inspector, w, c)),
-                                ),
-                        ),
+            .when(reader, |d| {
+                d.child(self.tool(
+                    "more",
+                    IconName::Ellipsis,
+                    "Command palette",
+                    Command::Palette,
+                    cx,
+                ))
+                .child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_4).bg(skin.border))
+                .child(
+                    button("preview", "Review", skin)
+                        .style(ButtonStyle::Primary)
+                        .on(bar)
+                        .tooltip(tip("Review summary and local drafts", Command::Preview))
+                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Preview, w, c))),
                 )
             });
         let bar = div()
             .debug_selector(|| "toolbar".into())
             .flex()
             .items_center()
-            .h(height)
-            .flex_shrink_0()
-            .px(SPACE_12)
+            .when(reader, |d| d.flex_1().min_w_0().h_full().px(SPACE_8))
+            .when(!reader, |d| {
+                d.h(height)
+                    .flex_shrink_0()
+                    .px(SPACE_12)
+                    .border_b_1()
+                    .border_color(skin.border)
+            })
             .when(stacked, |d| d.flex_col())
             .when(!stacked, |d| d.gap(SPACE_4))
-            .border_b_1()
-            .border_color(skin.border)
             .child(details)
             .child(controls);
         (bar.into_any_element(), height)
@@ -1045,6 +880,22 @@ impl Workbench {
             }
             return strip.into_any_element();
         }
+        if !self.showing_home {
+            let status = self.footer_status();
+            let show = !status.is_empty()
+                && !status.starts_with("Snapshot loaded.")
+                && !self.progress_feedback();
+            return div()
+                .v_flex()
+                .flex_shrink_0()
+                .when(show, |d| {
+                    d.child(strip.child(div().flex_1().truncate().child(status.to_owned())))
+                })
+                .when(!self.files_visible, |d| {
+                    d.child(self.file_navigation(window, cx))
+                })
+                .into_any_element();
+        }
         let hints: &[Hint] = if f32::from(window.viewport_size().width) < 600. {
             &[]
         } else {
@@ -1059,7 +910,6 @@ impl Workbench {
                 None => hint_view.into_any_element(),
             });
         }
-        let pending = crate::home_state::pending_outbox_count(&self.outbox);
         strip
             .child(
                 key_hint("hint-keys", "?", "keys", skin)
@@ -1074,26 +924,7 @@ impl Workbench {
                     .text_ellipsis()
                     .child(self.footer_status().to_owned()),
             )
-            .child(
-                bar_button(
-                    "outbox",
-                    if pending > 0 {
-                        format!("Outbox ({pending})")
-                    } else {
-                        "Outbox".into()
-                    },
-                    skin,
-                    bar,
-                )
-                .tooltip("Local submission history")
-                .on_click(cx.listener(|a, _, w, c| {
-                    a.return_focus = w.focused(c);
-                    a.set_panel(Panel::Outbox);
-                    a.panel_focus.focus(w, c);
-                    a.refresh_outbox(c);
-                    c.notify();
-                })),
-            )
+            .child(self.outbox_button(cx))
             .child(
                 icon_button(
                     "theme",
@@ -1284,6 +1115,30 @@ mod tests {
             pending_review: false,
             compare: None,
             entire: None,
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn the_sidebar_only_strips_the_exact_hosted_review_suffix() {
+        use diffz_core::domain::ProviderId;
+        for (provider, suffix) in [
+            (ProviderId::GITHUB, "acme/widget #7"),
+            (ProviderId::GITLAB, "acme/widget !7"),
+        ] {
+            let mut snapshot = Snapshot::new(
+                format!("Fix · retry · {suffix}"),
+                diffz_core::patch::parse_patch(b"", Default::default()).unwrap(),
+                Some(remote(provider)),
+                vec![],
+            );
+            assert!(matches!(
+                snapshot_title(&snapshot),
+                ReviewTitle::Text("Fix · retry")
+            ));
+            snapshot.title.push('0');
+            assert!(
+                matches!(snapshot_title(&snapshot), ReviewTitle::Text(title) if title == snapshot.title)
+            );
         }
     }
 

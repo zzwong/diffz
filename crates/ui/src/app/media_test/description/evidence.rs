@@ -899,7 +899,7 @@ fn evidence_file_disclosure_cannot_be_clipped_mid_press(cx: &mut TestAppContext)
         } else {
             v.simulate_mouse_down(at, MouseButton::Left, Default::default());
         }
-        v.simulate_resize(size(px(900.), px(140.)));
+        v.simulate_resize(size(px(900.), px(95.)));
         settle(v);
         v.simulate_resize(size(px(900.), px(620.)));
         settle(v);

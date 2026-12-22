@@ -17,6 +17,30 @@ use gpui_kit::component::{ElementExt, Icon, IconName};
 use gpui_kit::{Role, prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
+/// Include the two hairlines and the clearance for the keyboard focus ring
+/// in the source row's reserved space, including before it has been measured.
+pub(crate) fn review_height(expanded: bool) -> Pixels {
+    let frame = SPACE_4 * 2. + px(2.);
+    let header = ROW_HEIGHT + frame;
+    if expanded {
+        header + ROW_HEIGHT_TWO_LINE
+    } else {
+        header
+    }
+}
+
+pub(crate) fn review_frame(skin: Skin) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .mx(SPACE_8)
+        .my(SPACE_4)
+        .rounded(RADIUS_MD)
+        .border_1()
+        .border_color(skin.border)
+        .bg(skin.surface)
+}
+
 pub type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A local range can fill the panel on its own. Give the short revisions

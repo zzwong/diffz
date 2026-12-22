@@ -465,6 +465,7 @@ fn composer_reply_reveals_the_inserted_caret(cx: &mut TestAppContext) {
 
 fn inserted_caret(cx: &mut TestAppContext, menu: SlashMenu, line: usize, typed: &str) {
     let (app, cx) = annotated_range(cx, false);
+    cx.simulate_resize(size(px(900.), px(560.)));
     cx.simulate_keystrokes("c n o t e space /");
     match menu {
         SlashMenu::Table => cx.simulate_keystrokes("enter tab"),
@@ -592,7 +593,7 @@ fn composer_reveals_the_focused_field_with_find_after_resize_and_picker_return(
 fn composer_reveals_each_toolbar_stop_after_scrolling_to_notes(cx: &mut TestAppContext) {
     let (app, cx) = annotated_range(cx, true);
     cx.simulate_keystrokes("c");
-    cx.simulate_resize(size(px(900.), px(520.)));
+    cx.simulate_resize(size(px(900.), px(460.)));
     cx.simulate_keystrokes("t e s t shift-tab");
     let focused = |cx: &mut VisualTestContext| {
         cx.update(|w, c| {

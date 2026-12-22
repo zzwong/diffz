@@ -90,6 +90,11 @@ pub const TEXT_PANE_MAX_HEIGHT: Pixels = px(320.);
 pub const SEGMENT_HEIGHT: Pixels = px(22.);
 pub const SEGMENT_TRACK_HEIGHT: Pixels = px(28.);
 pub const KEYCAP_HEIGHT: Pixels = px(18.);
+/// Outer gap and both hairlines between the panel splitters and the source.
+pub(crate) fn reader_inset(pinned: bool) -> Pixels {
+    SPACE_8 * if pinned { 1. } else { 2. } + px(2.)
+}
+
 pub const BAR_HEIGHT: Pixels = px(36.);
 pub const TOGGLE_WIDTH: Pixels = px(36.);
 pub const TOGGLE_HEIGHT: Pixels = px(20.);

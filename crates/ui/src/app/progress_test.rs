@@ -553,7 +553,7 @@ fn diff_keys_reenter_results_only_on_navigation_after_finishing_a_filter(cx: &mu
 
 #[gpui_kit::test]
 fn the_last_mark_retires_the_hovered_action(cx: &mut TestAppContext) {
-    use gpui_kit::{point, px, size};
+    use gpui_kit::{px, size, test::TestWindowExt};
     let (view, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(900.), px(620.)));
     cx.update(|window, cx| {
@@ -565,8 +565,7 @@ fn the_last_mark_retires_the_hovered_action(cx: &mut TestAppContext) {
         });
         window.render_frame(cx);
     });
-    let progress = cx.debug_bounds("review-progress").unwrap();
-    let pointer = point(progress.right() + px(48.), progress.center().y);
+    let pointer = cx.update(|w, _| w.find("mark-reviewed").bounds().center());
     let mark = "tooltip-Mark reviewed and go to the next unreviewed file";
     let undo = "tooltip-Mark this file unreviewed";
     for (current, stale, count) in [(mark, undo, 1), (undo, mark, 0)] {
@@ -780,4 +779,53 @@ fn shift_file_keys_follow_brackets_only_in_the_diff(cx: &mut TestAppContext) {
             })
         });
     }
+}
+
+#[gpui_kit::test]
+fn hiding_files_keeps_review_actions_anchored_and_navigation_uses_the_filtered_list(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{px, size};
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1160.), px(760.)));
+    cx.update(|w, c| {
+        view.update(c, |app, c| {
+            install(app, c);
+            app.diff_focus.focus(w, c);
+        });
+        w.render_frame(c);
+        let actions =
+            |w: &gpui_kit::Window| ["mark-reviewed", "preview"].map(|id| w.find(id).bounds());
+        let pinned = actions(w);
+        assert!(w.try_find("file-navigation").is_none());
+        w.click("files", c);
+        w.render_frame(c);
+        assert_eq!(actions(w), pinned);
+        let dock = w.find("file-navigation").bounds();
+        assert!(dock.contains(&w.find("next-file").bounds().center()));
+        assert!(dock.contains(&w.find("review-progress").bounds().center()));
+        assert!(pinned.iter().all(|b| b.bottom() < dock.top()));
+        w.click("next-file", c);
+        assert_eq!(selected(view.read(c)), "b.rs");
+        w.click("previous-file", c);
+        assert_eq!(selected(view.read(c)), "a.rs");
+        w.click("mark-reviewed", c);
+        assert_eq!(view.read(c).active.as_ref().unwrap().progress, (1, 4));
+        assert_eq!(selected(view.read(c)), "b.rs");
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(view.read(c).files_peek.shown());
+        assert!(!view.read(c).files_visible);
+        w.click("filter-reviewed", c);
+        assert_eq!(view.read(c).tree().visible_files.len(), 3);
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(!view.read(c).files_peek.shown());
+        w.click("next-file", c);
+        assert_eq!(selected(view.read(c)), "c.rs");
+        w.click("previous-file", c);
+        assert_eq!(selected(view.read(c)), "b.rs");
+        w.click("files", c);
+        assert!(view.read(c).files_visible);
+    });
 }
