@@ -214,21 +214,25 @@ session), comparing the official `v0.4.2` release binary
 - **Known limits and pending manual checks:** `v0.4.2` runs flagged `IOSurface
   size unexpected` because `v0.4.2` held 4 frame buffers (`20.1 MB`) whereas
   current `profile-macos.sh` expects 3 (`15.1 MB`, which GPUI `0.3.0` matched
-  with zero flags). Automated `osascript` / `screencapture` over SSH was
-  blocked by macOS TCC, so the two interactive #247 checks (first key press in
-  a text field after 1 minute idle, and window redraw after full cover and
-  display sleep) and the optional macOS trackpad pinch check in #248 were not
-  run over SSH.
+  with zero flags). The original SSH run could not drive the console with
+  AppleScript or capture the screen. Trackpad pinch remains untested.
 
-#### Remaining console checks (#247)
+#### Mac console checks (#247, #248)
 
-On an interactive Mac, use a development build with an isolated state
-directory. Record the build, macOS version and display alongside the results.
+On 2026-12-22, an Apple M4 Mac mini running macOS 26.7.5 at 1920 × 1080,
+60 Hz ran an instrumented release build of `63c0b834` with fixture F01 and
+an isolated state directory. The temporary probe sent AppKit key events
+inside Diffz and copied the window's Metal drawable before presentation.
 
-1. Focus a text field and leave the window idle for one minute. Type a
-   character and check that it appears promptly.
-2. Cover the whole window, uncover it and check the reader and text field.
-   Put the display to sleep, wake it and check both again for stale content.
+- After Cmd-F and 63 seconds without input, the first captured frame showed
+  `x` and two matches. The frame file was written about 20 ms after dispatch.
+  This measures app output, not physical keyboard or display latency.
+- An opaque window fully covered Diffz for about three seconds. AppKit
+  reported the window as occluded. The first frame after uncovering matched
+  the pre-cover frame pixel for pixel. Typing `y` updated the search.
+- In a second run, macOS logged display off at 03:18:13 and on at 03:18:17
+  local time. The last captured frame before sleep and the first after wake
+  matched pixel for pixel. The next key changed `xy` to `xyw`.
 
 ## Historical 0.3.14 upgrade
 

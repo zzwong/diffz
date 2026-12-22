@@ -495,9 +495,7 @@ Cases still **not qualified** live are:
   enabled.
 - Naturally expired tokens, revoked access mid-session, unavailable processing
   placements, and retryable replica lag.
-- macOS desktop GUI sessions and Entire web UI browser observations (human
-  finding display, add-finding diff controls, Timeline/Sessions views, and
-  commit/file-line URL forms for #180 and #182).
+- macOS desktop GUI sessions for Entire reviews.
 
 ### Tested with
 
@@ -518,6 +516,7 @@ Cases still **not qualified** live are:
 | `0.13.7` | `82983d92` | 2026-12-20 | Linux | Select diff lines on a live Change and choose **Export selected context** | Passed. The export dialog showed the selected range and created a private JSON file. |
 | `0.13.7` | `9ac3ef9f` | 2026-12-21 | Linux | Opt-in publishing and approval ([#181](https://github.com/zzwong/diffz/issues/181)) | Two low-severity findings left the Findings gate passing. A changed head blocked sending. Approval succeeded on the new head. Read-only reconciliation confirmed simulated unknown outcomes. |
 | `0.13.7` | `63c0b834` | 2026-12-22 | Linux | `--inspect --trail` and all eight live checks on two open Changes and one merged Change | All three opened. All 24 checks passed with fresh clones and a two-Change Trail. Discovery flagged possible partial access. |
+| `0.13.7` | `63c0b834` | 2026-12-22 | Linux (Brave) | [Signed-in web checks](https://github.com/zzwong/diffz/issues/182#issuecomment-7942823692) | Confirmed the inline human finding, line comment editor, Timeline, empty Sessions view, commit URL and selected-line URL. |
 
 On 2026-12-22, a read-only CLI check of the publishing Trail returned two
 reviews with two low-severity findings each, at lines 2 and 6. The Trail
@@ -525,8 +524,10 @@ also returned two approvals and no session rows. Neither QA Trail returned
 a standalone discussion.
 
 The publishing run restored an unknown outbox state to test recovery. It did
-not interrupt a live write. Finding placement in Entire's web UI still needs
-visual confirmation.
+not interrupt a live write. Brave showed the low-severity findings on lines
+2 and 6. After a push, expanding the stale group revealed both line 6 findings.
+The gutter plus button opened a line comment editor. The check stopped
+before submitting a comment.
 
 ### Live contract test
 
@@ -566,10 +567,10 @@ session summaries and per-file checkpoints. [Publishing](#publishing) requires
 an explicit launch flag.
 
 - [Linux verification](https://github.com/zzwong/diffz/issues/182) still needs
-  the web observations and a standalone discussion. The live QA repository
+  a standalone discussion. The live QA repository
   had session capture disabled. Populated session rows were tested with fixtures.
 - [Publishing verification](https://github.com/zzwong/diffz/issues/181) still
-  needs the web placement and interruption checks described above.
+  needs a live interruption check.
 - [Hosted commit and compare browsing](https://github.com/zzwong/diffz/issues/180)
   was closed as not planned. Use local Git reviews in a clone for those cases.
 
