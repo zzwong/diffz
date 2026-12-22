@@ -506,6 +506,40 @@ fn inline_thread_expands_below_code_and_opens_the_original_thread(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn inline_thread_returns_to_the_diff_when_files_has_focus(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    resize(cx, true);
+    install(&app, cx, context(&[Right], None));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.files_visible = false;
+            a.inspector_visible = false;
+            c.notify();
+        });
+        w.render_frame(c);
+    });
+    let header = cx.debug_bounds("inline-Right-23").unwrap();
+    cx.simulate_click(header.center(), Default::default());
+    let open = cx.update(|w, c| {
+        w.render_frame(c);
+        w.click("show-files", c);
+        w.render_frame(c);
+        assert!(app.read(c).browser.focus.is_focused(w));
+        w.find("inline-open-Right-23").bounds().center()
+    });
+    cx.simulate_click(open, Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(app.read(c).composer.reading_threads, [1]);
+        assert!(!app.read(c).files_peek.shown());
+        w.press("escape", c);
+        assert!(app.read(c).diff_focus.is_focused(w));
+        w.press("f1", c);
+        assert_eq!(app.read(c).panel, Panel::Keys);
+    });
+}
+
+#[gpui_kit::test]
 fn inline_split_previews_expand_independently_and_fit_the_reader(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     resize(cx, true);
