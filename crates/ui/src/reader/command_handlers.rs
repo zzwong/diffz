@@ -103,7 +103,7 @@ impl Workbench {
                     | Command::Themes
             )
         {
-            self.return_focus = window.focused(cx);
+            self.remember_panel_opener(window, cx);
         }
         match command {
             Command::Scope => self.open_scope(window, cx),
@@ -443,7 +443,7 @@ impl Workbench {
                             }
                         })
                         .focus(window, cx);
-                } else if self.files_peek.shown() {
+                } else if !self.showing_home && self.files_peek.shown() {
                     self.reset_files_peek();
                     self.diff_focus.focus(window, cx);
                 } else if self.showing_home {

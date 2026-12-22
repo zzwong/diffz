@@ -156,7 +156,7 @@ impl Workbench {
         self.thread_root = Some(root);
         self.thread_scroll
             .set_offset(gpui_kit::point(px(0.), px(0.)));
-        self.return_focus = window.focused(cx);
+        self.remember_panel_opener(window, cx);
         self.set_panel(Panel::Line);
         self.reset_comment_editor();
         self.composer

@@ -308,13 +308,7 @@ impl Workbench {
             cx.notify();
             return;
         }
-        // The transient tree can disappear while the scope picker owns focus.
-        self.return_focus = if self.files_peek.shown() {
-            self.reset_files_peek();
-            Some(self.diff_focus.clone())
-        } else {
-            window.focused(cx)
-        };
+        self.remember_panel_opener(window, cx);
         self.set_panel(Panel::Scope);
         self.scope.installed = Arc::downgrade(&self.active.as_ref().unwrap().snapshot);
         self.panel_focus.focus(window, cx);

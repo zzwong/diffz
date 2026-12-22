@@ -904,6 +904,85 @@ mod reader_controls {
     }
 
     #[gpui_kit::test]
+    fn escape_from_home_returns_to_the_reader_after_opening_files(cx: &mut TestAppContext) {
+        cx.update(commands::bind);
+        let (view, cx) = open(cx, false);
+        for via_palette in [false, true] {
+            cx.update(|w, c| keyboard_open(&view, w, c));
+            if via_palette {
+                cx.dispatch_action(commands::Palette);
+                cx.simulate_input("go to home");
+                cx.simulate_keystrokes("enter");
+            } else {
+                cx.dispatch_action(commands::Home);
+            }
+            cx.update(|w, c| {
+                w.render_frame(c);
+                assert!(view.read(c).showing_home);
+                assert!(!view.read(c).files_peek.shown());
+                w.press("escape", c);
+                w.render_frame(c);
+                assert!(!view.read(c).showing_home);
+                assert!(view.read(c).diff_focus.is_focused(w));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn hovering_files_keeps_the_find_field_as_the_panel_opener(cx: &mut TestAppContext) {
+        cx.update(commands::bind);
+        let (view, cx) = open(cx, false);
+        cx.update(|w, c| {
+            view.update(c, |app, c| {
+                app.command(Command::Find, w, c);
+                app.files_peek.hover_button(true, false);
+            });
+            w.render_frame(c);
+            w.press("f1", c);
+            assert!(view.read(c).panel == Panel::Keys);
+            w.press("escape", c);
+            assert!(
+                view.read(c)
+                    .find_input
+                    .read(c)
+                    .focus_handle(c)
+                    .is_focused(w)
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn panels_opened_from_files_return_to_the_diff(cx: &mut TestAppContext) {
+        cx.update(commands::bind);
+        let (view, cx) = open(cx, false);
+        for panel in [Panel::Recent, Panel::Keys, Panel::Palette, Panel::Outbox] {
+            cx.update(|w, c| {
+                keyboard_open(&view, w, c);
+                match panel {
+                    Panel::Recent => w.click("source-chip", c),
+                    Panel::Keys => {
+                        w.click("search-files", c);
+                        w.render_frame(c);
+                        w.press("f1", c);
+                    }
+                    Panel::Palette => view.update(c, |app, c| app.command(Command::Palette, w, c)),
+                    Panel::Outbox => w.click("outbox", c),
+                    _ => unreachable!(),
+                }
+                w.render_frame(c);
+                assert!(view.read(c).panel == panel);
+                assert!(!view.read(c).files_peek.shown());
+                w.press("escape", c);
+                w.render_frame(c);
+                assert!(view.read(c).diff_focus.is_focused(w));
+                w.press("f1", c);
+                assert!(view.read(c).panel == Panel::Keys);
+                w.press("escape", c);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
     fn keyboard_picker_closes_after_pointer_leaves(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, false);
         cx.update(|w, c| {

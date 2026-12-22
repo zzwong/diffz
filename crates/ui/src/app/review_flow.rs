@@ -173,7 +173,7 @@ impl Workbench {
                 self.load_checkpoints(cx);
             }
         }
-        self.return_focus = window.focused(cx);
+        self.remember_panel_opener(window, cx);
         self.set_panel(Panel::Line);
         self.reset_comment_editor();
         self.composer.draft_input.update(cx, |input, cx| {
@@ -225,7 +225,7 @@ impl Workbench {
         }
         self.thread_root = None;
         self.selected_draft = Some(id);
-        self.return_focus = window.focused(cx);
+        self.remember_panel_opener(window, cx);
         self.set_panel(Panel::Line);
         self.reset_comment_editor();
         self.composer
