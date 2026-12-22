@@ -171,6 +171,14 @@ Checked on a release build of commit `ea0233b1` on `main` on x86_64 Linux
   Shell's own launcher. Optional #248 items (Wayland touchpad pinch with
   `DIFFZ_PINCH_MAGNIFY=1` and a second Wayland compositor) were not run.
 
+On 2026-12-22, the published v0.4.2 Linux binary and the release build
+of 63c0b834 measured 0.00% and 0.033% CPU respectively. Both recorded
+zero voluntary and involuntary context switches per second.
+The comparison used the F01 scenario from
+`scripts/profile-linux.py` under Xwayland 24.1.14 on headless Mutter 50.6
+with amdgpu. Each build ran once for 30 seconds after settling. The profiler
+flagged background load, so this checks for periodic wakeups only.
+
 #### Native Apple Silicon macOS validation (#247, #248)
 
 Checked on an Apple Silicon Mac (macOS `26.2`, `1920x1080 @ 60.00 Hz`, display

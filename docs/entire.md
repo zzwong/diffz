@@ -519,6 +519,11 @@ Cases still **not qualified** live are:
 | `0.13.7` | `9ac3ef9f` | 2026-12-21 | Linux | Opt-in publishing and approval ([#181](https://github.com/zzwong/diffz/issues/181)) | Two low-severity findings left the Findings gate passing. A changed head blocked sending. Approval succeeded on the new head. Read-only reconciliation confirmed simulated unknown outcomes. |
 | `0.13.7` | `63c0b834` | 2026-12-22 | Linux | `--inspect --trail` and all eight live checks on two open Changes and one merged Change | All three opened. All 24 checks passed with fresh clones and a two-Change Trail. Discovery flagged possible partial access. |
 
+On 2026-12-22, a read-only CLI check of the publishing Trail returned two
+reviews with two low-severity findings each, at lines 2 and 6. The Trail
+also returned two approvals and no session rows. Neither QA Trail returned
+a standalone discussion.
+
 The publishing run restored an unknown outbox state to test recovery. It did
 not interrupt a live write. Finding placement in Entire's web UI still needs
 visual confirmation.
