@@ -12,9 +12,11 @@ use gpui_kit::{prelude::*, *};
 mod command_handlers;
 mod file_panel;
 mod files_peek;
+mod inline;
 mod render;
 
 pub use files_peek::FilesPeek;
+pub(crate) use inline::InlineFocus;
 
 /// Shared only by the source and overlay built in one render. The overlay inspector
 /// covers part of the canvas but does not change the width used for shaping text.
@@ -430,6 +432,10 @@ impl Workbench {
             view.marker_width = Some(self.diff_pane_width(window));
         }
         let source = self.line_context.as_ref().map(|s| s.end.clone());
+        let owner = cx.entity().downgrade();
+        let annotations = self.annotations.clone();
+        let focus = self.inline_focus.clone();
+        let diff_focus = self.diff_focus.clone();
         let measure = v.clone();
         let paint = v.clone();
         let skin = self.skin();
@@ -664,7 +670,7 @@ impl Workbench {
             )
             .child(
                 canvas(
-                    move |bounds, window, _| {
+                    move |bounds, window, cx| {
                         let mut view = measure.borrow_mut();
                         let visible = view.marker_visible();
                         let frame = view.frame(bounds, window);
@@ -680,9 +686,16 @@ impl Workbench {
                                 target.row.report(bounds);
                             }
                         }
-                        frame
+                        let clip = view.review_clip(&frame);
+                        let cards = view.inline_reviews(&frame, &annotations);
+                        drop(view);
+                        let elements = window
+                            .with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                                focus.prepaint(cards, &diff_focus, owner, skin, window, cx)
+                            });
+                        (frame, clip, elements)
                     },
-                    move |_, frame, window, cx| {
+                    move |_, (frame, clip, elements), window, cx| {
                         // Color changes do not affect the geometry measured above.
                         paint.borrow_mut().install_highlight();
                         window.with_content_mask(
@@ -691,6 +704,11 @@ impl Workbench {
                             }),
                             |window| paint.borrow().paint(&frame, skin, window, cx),
                         );
+                        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                            for mut element in elements {
+                                element.paint(window, cx);
+                            }
+                        });
                     },
                 )
                 .size_full(),

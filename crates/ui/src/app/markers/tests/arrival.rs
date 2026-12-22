@@ -217,3 +217,115 @@ fn marker_resize_keeps_a_visible_opener_before_the_first_character(cx: &mut Test
         assert!(v.last.as_ref().unwrap().bounds.size.width <= a.diff_pane_width(w));
     });
 }
+
+#[gpui_kit::test]
+fn inline_focus_returns_to_the_reader_after_scrolling(cx: &mut TestAppContext) {
+    let (app, cx) = select_ten(cx, true);
+    cx.simulate_resize(size(px(1360.), px(500.)));
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.install(wrapped(true), vec![], c);
+            a.annotate_cancel.cancel();
+            a.diff_focus.focus(w, c);
+        });
+        w.render_frame(c);
+        w.press("tab", c);
+        w.render_frame(c);
+        let a = app.read(c);
+        assert!(!a.diff_focus.is_focused(w));
+        assert!(a.diff_focus.contains_focused(w, c));
+        a.viewport.as_ref().unwrap().borrow_mut().scroll(0., 1000.);
+        w.render_frame(c);
+        assert!(app.read(c).diff_focus.is_focused(w));
+        w.press("m", c);
+        w.render_frame(c);
+        assert!(
+            app.read(c)
+                .viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .marker_visible()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn inline_cards_leave_the_horizontal_scrollbar_clickable(cx: &mut TestAppContext) {
+    let (app, cx) = select_ten(cx, true);
+    let mut review = wrapped(true);
+    review.snapshot.comments[0].line = Some(37);
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.settings.wrap = Some(false);
+            a.install(review, vec![], c);
+            a.annotate_cancel.cancel();
+            let mut v = a.viewport.as_ref().unwrap().borrow_mut();
+            v.scrollbars_visible = true;
+            v.jump_edge(false);
+        });
+        w.render_frame(c);
+    });
+    let track = cx.update(|w, c| {
+        let view = app.read(c).viewport.as_ref().unwrap().clone();
+        view.borrow_mut().jump_edge(true);
+        w.render_frame(c);
+        let mut v = view.borrow_mut();
+        let frame = v.last.clone().unwrap();
+        let track = frame.horizontal_track.center();
+        let card = v
+            .inline_reviews(&frame, &[])
+            .pop()
+            .expect("card near bottom");
+        v.scroll(0., f32::from(card.bounds.center().y - track.y));
+        drop(v);
+        w.render_frame(c);
+        let mut v = view.borrow_mut();
+        let frame = v.last.clone().unwrap();
+        let card = v.inline_reviews(&frame, &[]).pop().unwrap();
+        assert!(card.bounds.contains(&track));
+        assert!(!v.review_clip(&frame).contains(&track));
+        assert!(v.hit_horizontal_scrollbar(track).is_some());
+        track
+    });
+    cx.simulate_click(track, Default::default());
+    cx.update(|_, c| assert!(app.read(c).viewport.as_ref().unwrap().borrow().horizontal > 0.));
+}
+
+#[gpui_kit::test]
+fn inline_findings_count_towards_the_first_jump_to_the_end(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    let mut review = review();
+    let patch = format!(
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,200 +1,200 @@\n-old\n+new\n{}",
+        " short\n".repeat(199)
+    );
+    review.snapshot = Snapshot::new(
+        "Long review".into(),
+        parse_patch(patch.as_bytes(), Default::default()).unwrap(),
+        None,
+        vec![],
+    );
+    cx.update(|w, c| {
+        app.update(c, |a, c| {
+            a.install(review, vec![], c);
+            a.annotate_cancel.cancel();
+            a.annotator_results = (5..200)
+                .step_by(5)
+                .map(|line| finding(Side::Right, line, line, Severity::Note))
+                .collect();
+            a.merge_annotations();
+        });
+        w.render_frame(c);
+        let a = app.read(c);
+        let mut v = a.viewport.as_ref().unwrap().borrow_mut();
+        let mut bounds = v.last.as_ref().unwrap().bounds;
+        bounds.size.width = px(500.);
+        v.frame(bounds, w);
+        v.jump_fraction(1.);
+        let frame = v.frame(bounds, w);
+        assert_eq!(frame.rows.last().unwrap().index + 1, v.rows.len());
+        let cards = v.inline_reviews(&frame, &a.annotations);
+        assert!(cards.iter().any(|card| card.title.contains("Check 195")));
+    });
+}

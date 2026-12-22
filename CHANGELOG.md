@@ -78,6 +78,15 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The Files panel shows a short excerpt from Trail intent or the review
+  description when available. Select **Review focus** to read the full text.
+  The toolbar shows review progress and narrow file rows keep more space for
+  paths.
+- Expand a line thread or an Entire finding below its source line, then
+  choose **Open** for the full review controls. Narrow readers keep the
+  gutter controls. In **Comments**, choose **All** and expand **Stale
+  findings** to see earlier feedback grouped by code version.
+
 - Upgrade to GPUI Kit 1.0.0 with standalone GPUI 0.3.0, fixing glyph and
   atlas cache leaks, recovering from GPU out-of-memory errors, and moving
   macOS to the stock backend without the custom fork. X11 key repeat now

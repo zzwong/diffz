@@ -6,7 +6,7 @@ pub(crate) use highlights::{Highlights, PREVIEW_LIMIT, TOKEN_LIMIT};
 mod layout;
 mod markers;
 mod navigation;
-pub(crate) use markers::Target;
+pub(crate) use markers::{InlineReview, Target};
 mod paint;
 mod rows;
 use crate::{
@@ -563,8 +563,8 @@ impl Viewport {
         self.cache.clear();
         self.cache_bytes = 0;
         self.max_horizontal = 0.0;
-        self.height_index = HeightIndex::new(self.rows.len(), self.font_size * 1.4 + PAD * 2.0);
         self.markers.project(&self.rows);
+        self.reset_height_index();
     }
 
     pub(crate) fn fit_split(&mut self, split: bool) {

@@ -5,7 +5,7 @@ use super::{
 use crate::{
     app::{
         Workbench,
-        conversation::{Load, list_status, placement_summary},
+        conversation::{Load, group_stale, list_status, placement_summary, stale},
     },
     design::{
         ButtonStyle, Excerpt, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Segment, TEXT_EDGE,
@@ -127,7 +127,9 @@ impl Workbench {
                     ),
                 ),
             );
-        let visible = state.visible();
+        let (mut older, mut visible): (Vec<_>, Vec<_>) =
+            state.visible().into_iter().partition(|(_, row)| stale(row));
+        let hidden = loaded.rows.len() - visible.len() - older.len();
         if let Some(summary) =
             placement_summary(visible.iter().map(|(_, r)| *r), state.marks_hidden)
         {
@@ -162,7 +164,29 @@ impl Workbench {
                     ),
             );
         }
-        let hidden = loaded.rows.len() - visible.len();
+        if !older.is_empty() {
+            let this = cx.entity().downgrade();
+            let toggle = disclosure("entire-stale", "Stale findings", state.stale_open, skin)
+                .count(older.len())
+                .panel_item()
+                .on_toggle(move |open, _, cx| {
+                    let _ = this.update(cx, |app, cx| {
+                        app.conversation.stale_open = open;
+                        app.conversation.page = 0;
+                        cx.notify();
+                    });
+                });
+            pane = pane.child(
+                list.page_item("stale-findings", None, move |handle| {
+                    toggle.focus_handle(handle).into_any_element()
+                })
+                .expanded(state.stale_open),
+            );
+            if state.stale_open {
+                group_stale(&mut older);
+                visible.append(&mut older);
+            }
+        }
         if hidden > 0 {
             pane = pane.child(note(
                 "entire-hidden",
@@ -175,7 +199,25 @@ impl Workbench {
         let page = state.page.min(pages - 1);
         let budget = path_budget(self.overview_width);
         let mut group: Option<&ConversationGroup> = None;
+        let mut revision = None;
         for (shown, &(index, row)) in visible.iter().skip(page * PAGE).take(PAGE).enumerate() {
+            let version = row
+                .finding
+                .as_ref()
+                .filter(|_| stale(row))
+                .map(|f| f.code_version_id.as_str());
+            if let Some(id) = version
+                && revision != version
+            {
+                revision = version;
+                group = None;
+                let label = if id.is_empty() {
+                    "Stale · unknown revision".to_string()
+                } else {
+                    format!("Stale · revision {}", bounded(id, 16))
+                };
+                pane = pane.child(panel_label(("entire-revision", shown), label, skin, on));
+            }
             if group != Some(&row.group) {
                 group = Some(&row.group);
                 let label = match &row.group {
@@ -379,6 +421,9 @@ impl Workbench {
         let hidden = self.conversation.marks_hidden;
         let suffix = if hidden { " (hidden)" } else { "" };
         let placement = row.placement.as_ref().map(|p| match p {
+            Placement::Lines { .. } | Placement::File { .. } if stale(row) => {
+                "Stale finding · hidden from the diff".into()
+            }
             Placement::Lines { path, start, end } if start == end => {
                 format!(
                     "On the diff at {}{suffix}",

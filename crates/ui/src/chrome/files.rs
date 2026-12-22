@@ -42,13 +42,6 @@ pub(super) fn line_counts(
     (content == ContentKind::Text && additions + deletions > 0).then_some((additions, deletions))
 }
 
-fn progress_label(done: usize, total: usize) -> String {
-    format!(
-        "{done}/{}",
-        diffz_core::plural::count(total, "file", "files")
-    )
-}
-
 fn moved_jump_label(lines: usize) -> String {
     format!(
         "{}. Jump to other end",
@@ -119,6 +112,12 @@ pub(super) fn file_row(
     let indent = (row.depth as f32 * 12.).min((width - 168.).max(0.));
     let room = width - indent;
     let compact = room < 220.;
+    // Prefer the path and actionable badges to secondary labels on crowded rows.
+    let show_tags = !compact
+        && (room >= 350.
+            || row.current
+            || row.cursor
+            || (row.comments == 0 && row.findings.is_none() && room >= 280.));
     let badges = row.comments > 0
         || row.findings.is_some()
         || row.release.is_some()
@@ -327,7 +326,7 @@ pub(super) fn file_row(
                 ground,
             ))
         })
-        .when(!compact && row.agent, |d| {
+        .when(show_tags && row.agent, |d| {
             d.child(
                 chip(
                     ("tree-agent", index),
@@ -378,7 +377,7 @@ pub(super) fn file_row(
                 skin,
             ))
         })
-        .when(!compact && row.folded, |d| {
+        .when(show_tags && row.folded, |d| {
             d.child(
                 chip(
                     ("tree-folded", index),
@@ -391,7 +390,7 @@ pub(super) fn file_row(
                 .debug_selector(move || format!("tree-folded-{index}")),
             )
         })
-        .when(!compact && row.format_only, |d| {
+        .when(show_tags && row.format_only, |d| {
             d.child(
                 chip(
                     ("tree-format-only", index),
@@ -404,7 +403,7 @@ pub(super) fn file_row(
                 .debug_selector(move || format!("tree-format-only-{index}")),
             )
         })
-        .when(!compact && row.noise_open, |d| {
+        .when(show_tags && row.noise_open, |d| {
             d.child(
                 chip(
                     ("tree-noise-open", index),
@@ -704,9 +703,7 @@ impl Workbench {
                                 Command::Recent,
                             ))
                             .on_click(cx.listener(|a, _, w, c| a.show_recents(w, c))),
-                        )
-                        .child(div().flex_1())
-                        .child(progress_label(done, total)),
+                        ),
                 )
             })
             .when(display.is_none() && total > 0, |d| {
@@ -719,6 +716,54 @@ impl Workbench {
                     ),
                 )
             })
+            .when_some(
+                full.and_then(|a| a.review_focus.clone())
+                    .filter(|_| window.viewport_size().height >= px(480.)),
+                |d, text| {
+                    d.child(
+                        div()
+                            .id("review-focus")
+                            .test_support()
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(move |d| {
+                                d.shadow(crate::design::focus_ring(skin, ground))
+                            })
+                            .debug_selector(|| "review-focus".into())
+                            .role(Role::Button)
+                            .aria_label(format!("Open description · {text}"))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(skin.control_hover(ground)))
+                            .v_flex()
+                            .flex_shrink_0()
+                            .px(SPACE_12)
+                            .py(SPACE_8)
+                            .gap(SPACE_2)
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .justify_between()
+                                    .ty(Ty::CaptionStrong)
+                                    .text_color(muted)
+                                    .child("Review focus")
+                                    .child(Icon::new(IconName::ChevronRight).size(ICON_SIZE_SMALL)),
+                            )
+                            .child(
+                                div()
+                                    .ty(Ty::Body)
+                                    .text_color(skin.ink(Ink::Text, skin.surface))
+                                    .text_ellipsis()
+                                    .line_clamp(2)
+                                    .overflow_hidden()
+                                    .child(text),
+                            )
+                            .on_click(cx.listener(|a, _, w, c| {
+                                a.inspector_visible = true;
+                                a.choose_kind(crate::review_panels::ContextKind::Description, w, c);
+                            })),
+                    )
+                },
+            )
             .child(
                 div().px(SPACE_8).py(SPACE_8).child(
                     field(
@@ -989,6 +1034,18 @@ impl Workbench {
                             )
                         })
                         .unwrap_or((false, false, 0, false, false, false));
+                    for (present, label) in [
+                        (agent, "Agent"),
+                        (session, "Session"),
+                        (folded, "Folded"),
+                        (format_only, "Format only"),
+                        (noise_open, "Open noise"),
+                    ] {
+                        if present {
+                            tooltip.push('\n');
+                            tooltip.push_str(label);
+                        }
+                    }
                     let spec = FileRow {
                         scope: scope.clone(),
                         index,
@@ -1438,14 +1495,6 @@ mod tests {
             },
         );
         assert_eq!([current, cursor, both], [plain; 3]);
-    }
-
-    #[test]
-    fn progress_agrees_with_the_full_review_total() {
-        assert_eq!(progress_label(0, 0), "0/0 files");
-        assert_eq!(progress_label(0, 1), "0/1 file");
-        assert_eq!(progress_label(1, 1), "1/1 file");
-        assert_eq!(progress_label(1, 2), "1/2 files");
     }
 
     #[test]

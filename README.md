@@ -159,6 +159,12 @@ for the command palette. See [Usage reference](docs/usage.md) for ref
 comparisons, local commit lists, review scope rules, and the full shortcut
 table.
 
+When a Trail has intent or a review has a description, **Review focus** in
+the Files panel shows a short excerpt when space allows. Select it to open
+the full description. Expand a thread or finding below its line to read a
+preview, then choose **Open** for the full controls. In a narrow reader,
+use the gutter mark instead.
+
 ## Publishing reviews
 
 Comments and review summaries stay local drafts until you publish them. Start

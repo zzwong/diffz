@@ -152,6 +152,7 @@ impl PatchStats {
 }
 
 pub(crate) struct Active {
+    pub review_focus: Option<SharedString>,
     /// The startup marker is process-wide. Handoffs need the first paint of each install.
     pub(crate) installed_paint: Option<Rc<std::sync::Once>>,
     pub(crate) checks_paint: Option<Rc<std::sync::Once>>,
@@ -231,6 +232,7 @@ pub(crate) struct Workbench {
     pub summary_input: Entity<TextareaState>,
     pub export_input: Entity<InputState>,
     pub diff_focus: FocusHandle,
+    pub inline_focus: crate::reader::InlineFocus,
     pub root_focus: FocusHandle,
     pub byline_press: crate::chrome::BylinePress,
     pub panel: Panel,
@@ -636,6 +638,7 @@ impl Workbench {
             summary_input,
             export_input,
             diff_focus: cx.focus_handle().tab_stop(true),
+            inline_focus: Default::default(),
             root_focus: cx.focus_handle(),
             byline_press: Default::default(),
             panel: Panel::None,

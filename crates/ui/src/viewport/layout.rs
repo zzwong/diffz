@@ -140,7 +140,9 @@ impl Viewport {
             }
         };
         let row = Arc::new(measured);
-        let _ = self.height_index.update(index, row.height);
+        let _ = self
+            .height_index
+            .update(index, row.height + self.inline_height(index));
         let bytes = row.estimated_bytes();
         const CACHE_BUDGET: usize = 8 * 1024 * 1024;
         while !self.cache.is_empty()
@@ -169,12 +171,14 @@ impl Viewport {
         self.cursor.row = self.cursor.row.min(self.rows.len() - 1);
         while self.cursor.offset < 0.0 && self.cursor.row > 0 {
             self.cursor.row -= 1;
-            self.cursor.offset += self.measure(self.cursor.row, window).height;
+            self.cursor.offset +=
+                self.measure(self.cursor.row, window).height + self.inline_height(self.cursor.row);
         }
         self.cursor.offset = self.cursor.offset.max(0.0);
         let mut steps = 0;
         loop {
-            let h = self.measure(self.cursor.row, window).height;
+            let h =
+                self.measure(self.cursor.row, window).height + self.inline_height(self.cursor.row);
             if self.cursor.offset < h {
                 break;
             }
@@ -229,7 +233,7 @@ impl Viewport {
             self.width = width;
             self.cache.clear();
             self.cache_bytes = 0;
-            self.height_index = HeightIndex::new(self.rows.len(), self.font_size * 1.4 + PAD * 2.0);
+            self.reset_height_index();
             self.max_horizontal = 0.0;
             return true;
         }
@@ -272,7 +276,7 @@ impl Viewport {
             let mut i = self.cursor.row;
             while y < self.height && i < self.rows.len() {
                 let row = self.measure(i, window);
-                let h = row.height;
+                let h = row.height + self.inline_height(i);
                 rows.push(PositionedRow { index: i, y, row });
                 y += h;
                 i += 1;

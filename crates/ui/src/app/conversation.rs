@@ -11,6 +11,36 @@ use diffz_core::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub(crate) fn stale(row: &ConversationRow) -> bool {
+    row.finding
+        .as_ref()
+        .is_some_and(|f| f.stale_outcome == "stale")
+}
+
+/// Keep rows of a version together, newest activity first. The provider's
+/// opaque version IDs establish identity, not chronological order.
+pub(crate) fn group_stale(rows: &mut [(usize, &ConversationRow)]) {
+    let mut latest = std::collections::HashMap::new();
+    for (_, row) in rows.iter() {
+        let Some(finding) = &row.finding else {
+            continue;
+        };
+        let activity = discussion_time(&row.last_activity);
+        let time = latest
+            .entry(finding.code_version_id.as_str())
+            .or_insert(activity);
+        *time = (*time).max(activity);
+    }
+    rows.sort_by_key(|(_, row)| {
+        let id = row
+            .finding
+            .as_ref()
+            .map(|f| f.code_version_id.as_str())
+            .unwrap_or_default();
+        (std::cmp::Reverse(latest.get(id).copied().flatten()), id)
+    });
+}
+
 fn discussion_time(value: &str) -> Option<OffsetDateTime> {
     // The parser accepts any separator. Keep the space used by older
     // summaries as well as the RFC 3339 delimiters.
@@ -66,6 +96,7 @@ pub(crate) struct Conversation {
     /// Placed findings stay off the gutter, file badges and Annotations tab.
     /// Kept across installs, like the filters.
     pub marks_hidden: bool,
+    pub stale_open: bool,
 }
 impl Drop for Conversation {
     fn drop(&mut self) {
@@ -79,6 +110,7 @@ impl Conversation {
         self.thread_cancel.cancel();
         self.generation += 1;
         self.list = Load::NotLoaded;
+        self.stale_open = false;
         self.thread = Load::NotLoaded;
         self.selected = None;
         self.page = 0;
@@ -226,6 +258,7 @@ impl Conversation {
         }
         self.visible()
             .into_iter()
+            .filter(|(_, row)| !stale(row))
             .filter_map(|(_, row)| annotation(row))
             .collect()
     }
@@ -1321,6 +1354,54 @@ pub(super) mod workbench_tests {
         let mut rows = conversation(&findings, &discussions);
         place_rows(&mut rows, &findings.versions, snapshot, &head);
         super::Rows { rows, more: false }
+    }
+
+    #[test]
+    fn stale_versions_follow_the_latest_activity_in_each_group() {
+        let mut rows = loaded().rows;
+        rows.truncate(1);
+        rows.resize(3, rows[0].clone());
+        for (row, (version, day)) in rows.iter_mut().zip([("a", 2), ("z", 1), ("z", 3)]) {
+            row.finding.as_mut().unwrap().code_version_id = version.into();
+            row.last_activity = format!("2026-11-0{day}T00:00:00Z");
+        }
+        let mut grouped = rows.iter().enumerate().collect::<Vec<_>>();
+        super::group_stale(&mut grouped);
+        assert_eq!(
+            grouped.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            [1, 2, 0]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn stale_findings_stay_off_the_diff_even_when_expanded(cx: &mut TestAppContext) {
+        use crate::app::rich_ownership_test::rooted_workbench;
+        use crate::review_panels::ContextKind;
+        use diffz_core::discussion::FindingFilter;
+        let (app, v) = rooted_workbench(cx);
+        v.update(|w, c| {
+            app.update(c, |a, c| {
+                let review = entire_review();
+                let mut entries = placed(&review.snapshot);
+                for row in &mut entries.rows {
+                    row.finding.as_mut().unwrap().stale_outcome = "stale".into();
+                }
+                a.install(review, vec![], c);
+                a.inspector_visible = true;
+                a.conversation.list = Load::Loaded(entries);
+                a.conversation.findings = FindingFilter::All;
+                a.choose_kind(ContextKind::Comments, w, c);
+            });
+            w.render_frame(c);
+            assert!(w.try_find(("entire-conversation-row", 0usize)).is_none());
+            w.click("stale-findings", c);
+            w.render_frame(c);
+            assert!(w.try_find(("entire-conversation-row", 0usize)).is_some());
+            assert!(app.read(c).conversation.annotations().is_empty());
+            w.click("stale-findings", c);
+            w.render_frame(c);
+            assert!(w.try_find(("entire-conversation-row", 0usize)).is_none());
+        });
     }
 
     #[gpui_kit::test]

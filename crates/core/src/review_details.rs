@@ -685,6 +685,84 @@ pub fn visible_markdown(body: &str) -> String {
         .map_or_else(|| "Markdown preview unavailable".into(), |s| s.text)
 }
 
+/// Short, plain prose for a review sidebar or a collapsed conversation.
+/// Never truncate the input inside a hidden comment or a code block.
+pub fn review_summary(body: &str, limit: usize) -> Option<String> {
+    use markdown::mdast::Node;
+    if body.len() > 16 * 1024 || body.trim().is_empty() {
+        return None;
+    }
+    // Keep images as non-text nodes. The rendered Markdown fallback would
+    // turn a leading badge into the first paragraph of the review.
+    let options = markdown::ParseOptions::gfm();
+    let mut root = markdown::to_mdast(body, &options).ok()?;
+    let code = code_ranges(&root)?;
+    let comments = comment_ranges(body, &code);
+    if !comments.is_empty() {
+        let references = description::shared_references(body, &root, &comments)?;
+        let (visible, _) = visible_with(
+            body,
+            &code,
+            &comments,
+            Projection::Description(&mut |at, out| {
+                let (end, text) = references.get(&at)?;
+                out.push_str(text);
+                Some(*end)
+            }),
+        );
+        root = markdown::to_mdast(&visible, &options).ok()?;
+    }
+    fn prose(node: &Node, text: &mut String) {
+        match node {
+            Node::Text(t) => text.push_str(&t.value),
+            Node::InlineCode(c) => text.push_str(&c.value),
+            Node::Break(_) => text.push(' '),
+            Node::List(_) | Node::ListItem(_) | Node::Blockquote(_) => {
+                for child in node.children().unwrap() {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    prose(child, text);
+                }
+            }
+            _ => {
+                if let Some(children) = node.children() {
+                    for child in children {
+                        prose(child, text);
+                    }
+                }
+            }
+        }
+    }
+    let blocks = root.children()?;
+    let mut text = String::new();
+    for block in blocks
+        .iter()
+        .filter(|b| matches!(b, Node::Paragraph(_)))
+        .chain(
+            blocks
+                .iter()
+                .filter(|b| matches!(b, Node::List(_) | Node::Blockquote(_))),
+        )
+        .chain(blocks.iter().filter(|b| matches!(b, Node::Heading(_))))
+    {
+        text.clear();
+        prose(block, &mut text);
+        if !text.trim().is_empty() {
+            let mut chars = text
+                .split_whitespace()
+                .flat_map(|word| std::iter::once(' ').chain(word.chars()))
+                .skip(1);
+            let mut summary: String = chars.by_ref().take(limit).collect();
+            if chars.next().is_some() {
+                summary.push('…');
+            }
+            return Some(summary);
+        }
+    }
+    None
+}
+
 struct SharedText {
     text: String,
     references_resolved: bool,
@@ -1232,6 +1310,43 @@ pub fn thread_roots_at(snapshot: &Snapshot, point: &SourcePoint) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::short_timestamp;
+
+    #[test]
+    fn review_summary_skips_badges_and_uses_list_or_quote_prose() {
+        for prefix in [
+            "![logo](x)",
+            "[![build](x)](y)",
+            "<img src='z'>",
+            "<!-- hidden -->\n![logo](x)",
+        ] {
+            assert_eq!(
+                super::review_summary(&format!("{prefix}\n\nReal"), 100).as_deref(),
+                Some("Real")
+            );
+        }
+        assert_eq!(
+            super::review_summary("## Changes\n\n- **Retry** once\n- Stop on 403", 100).as_deref(),
+            Some("Retry once Stop on 403")
+        );
+        assert_eq!(
+            super::review_summary("> See [this](url)", 100).as_deref(),
+            Some("See this")
+        );
+        assert!(super::review_summary("![logo](x)\n\n<!-- hidden", 100).is_none());
+    }
+
+    #[test]
+    fn review_summary_uses_visible_prose_and_omits_destinations() {
+        let body =
+            "## Why\n\n<!-- hidden -->\nUse **three** [attempts](https://example.com) for `send`.";
+        assert_eq!(
+            super::review_summary(body, 100).as_deref(),
+            Some("Use three attempts for send.")
+        );
+        assert_eq!(super::review_summary("## Café", 3).as_deref(), Some("Caf…"));
+        assert!(super::review_summary("<!-- internal -->", 100).is_none());
+        assert!(super::review_summary(&"long".repeat(5000), 100).is_none());
+    }
 
     #[test]
     fn short_timestamp_formats_rfc3339_and_keeps_unexpected_input_unchanged() {

@@ -22,6 +22,7 @@ mod evidence;
 #[cfg(test)]
 pub(crate) use evidence::evidence_rows;
 mod item;
+pub(crate) use item::preview;
 mod kind;
 mod lists;
 mod scroll;
