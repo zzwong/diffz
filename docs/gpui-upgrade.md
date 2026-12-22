@@ -121,6 +121,11 @@ its Ubuntu 24.04 runner prerequisites. Isolated Xvfb screenshots with
 Lavapipe verified crisp text at normal scale and with
 `DIFFZ_DEBUG_MAGNIFY=2@100,100`.
 
+On 2026-12-22, the locked desktop build at `63c0b834` resolved a single GPUI
+runtime. `gpui-pre-macros` is a procedural macro dependency. Running
+`scripts/verify-vendor-replay.sh --fetch` reproduced the core, Linux and WGPU
+sources. The native results below identify the builds used for each check.
+
 #### Headless real-GPU Linux session validation (#248)
 
 Checked on a release build of commit `ea0233b1` on `main` on x86_64 Linux
@@ -166,6 +171,22 @@ Checked on a release build of commit `ea0233b1` on `main` on x86_64 Linux
   Shell's own launcher. Optional #248 items (Wayland touchpad pinch with
   `DIFFZ_PINCH_MAGNIFY=1` and a second Wayland compositor) were not run.
 
+On 2026-12-22, the published v0.4.2 Linux binary and the release build
+of 63c0b834 measured 0.00% and 0.033% CPU respectively. Both recorded
+zero voluntary and involuntary context switches per second.
+The comparison used the F01 scenario from
+`scripts/profile-linux.py` under Xwayland 24.1.14 on headless Mutter 50.6
+with amdgpu. Each build ran once for 30 seconds after settling. The profiler
+flagged background load, so this checks for periodic wakeups only.
+
+#### Reader controls on Linux
+
+On 2026-12-22, the desktop build of `07e59a9a` opened fixture F01 under
+Xvfb with Lavapipe at 1160 × 760. Hiding the sidebar with Ctrl+B kept
+**Mark Reviewed** and **Review** in place. Clicking **Files** below the
+diff opened the picker. Escape closed it, F1 opened the keyboard shortcuts,
+and Ctrl+B restored the sidebar after dismissing the shortcuts.
+
 #### Native Apple Silicon macOS validation (#247, #248)
 
 Checked on an Apple Silicon Mac (macOS `26.2`, `1920x1080 @ 60.00 Hz`, display
@@ -201,11 +222,25 @@ session), comparing the official `v0.4.2` release binary
 - **Known limits and pending manual checks:** `v0.4.2` runs flagged `IOSurface
   size unexpected` because `v0.4.2` held 4 frame buffers (`20.1 MB`) whereas
   current `profile-macos.sh` expects 3 (`15.1 MB`, which GPUI `0.3.0` matched
-  with zero flags). Automated `osascript` / `screencapture` over SSH was
-  blocked by macOS TCC, so the two interactive #247 checks (first key press in
-  a text field after 1 minute idle, and window redraw after full cover and
-  display sleep) and the optional macOS trackpad pinch check in #248 were not
-  run over SSH.
+  with zero flags). The original SSH run could not drive the console with
+  AppleScript or capture the screen. Trackpad pinch remains untested.
+
+#### Mac console checks (#247, #248)
+
+On 2026-12-22, an Apple M4 Mac mini running macOS 26.7.5 at 1920 × 1080,
+60 Hz ran an instrumented release build of `63c0b834` with fixture F01 and
+an isolated state directory. The temporary probe sent AppKit key events
+inside Diffz and copied the window's Metal drawable before presentation.
+
+- After Cmd-F and 63 seconds without input, the first captured frame showed
+  `x` and two matches. The frame file was written about 20 ms after dispatch.
+  This measures app output, not physical keyboard or display latency.
+- An opaque window fully covered Diffz for about three seconds. AppKit
+  reported the window as occluded. The first frame after uncovering matched
+  the pre-cover frame pixel for pixel. Typing `y` updated the search.
+- In a second run, macOS logged display off at 03:18:13 and on at 03:18:17
+  local time. The last captured frame before sleep and the first after wake
+  matched pixel for pixel. The next key changed `xy` to `xyw`.
 
 ## Historical 0.3.14 upgrade
 
