@@ -121,6 +121,11 @@ its Ubuntu 24.04 runner prerequisites. Isolated Xvfb screenshots with
 Lavapipe verified crisp text at normal scale and with
 `DIFFZ_DEBUG_MAGNIFY=2@100,100`.
 
+On 2026-12-22, the locked desktop build at `63c0b834` resolved a single GPUI
+runtime. `gpui-pre-macros` is a procedural macro dependency. Running
+`scripts/verify-vendor-replay.sh --fetch` reproduced the core, Linux and WGPU
+sources. The native results below identify the builds used for each check.
+
 #### Headless real-GPU Linux session validation (#248)
 
 Checked on a release build of commit `ea0233b1` on `main` on x86_64 Linux
@@ -206,6 +211,16 @@ session), comparing the official `v0.4.2` release binary
   a text field after 1 minute idle, and window redraw after full cover and
   display sleep) and the optional macOS trackpad pinch check in #248 were not
   run over SSH.
+
+#### Remaining console checks (#247)
+
+On an interactive Mac, use a development build with an isolated state
+directory. Record the build, macOS version and display alongside the results.
+
+1. Focus a text field and leave the window idle for one minute. Type a
+   character and check that it appears promptly.
+2. Cover the whole window, uncover it and check the reader and text field.
+   Put the display to sleep, wake it and check both again for stale content.
 
 ## Historical 0.3.14 upgrade
 

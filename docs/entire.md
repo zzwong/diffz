@@ -34,9 +34,9 @@ entire login
 diffz --doctor
 ```
 
-Use `entire login --device` where a browser cannot open directly. The adapter's
-reference CLI version is **v0.12.2**; older commands and response shapes may
-differ. `--doctor` checks external tools, not access to a particular repository.
+Use `entire login --device` where a browser cannot open directly. The minimum
+CLI version is **v0.12.2**. The [live checks](#tested-with) used **v0.13.7**.
+`--doctor` checks external tools, not access to a particular repository.
 A successful login must still have permission to read the selected repository.
 Opening a bare project Trail also needs permission to inspect that project;
 an explicit Change URL uses repository reads instead.
@@ -454,6 +454,11 @@ usable; cancelling the overall load still cancels it.
 Change detail's `url` when Entire supplies an HTTPS link on the review's host,
 and the Change address otherwise.
 
+In the Sessions tab, select a checkpoint to filter the Files tree to the paths
+it touched. Badges identify matching files.
+The panel lists paths outside the diff separately. Checkpoint metadata stays
+out of the saved review. A missing badge does not rule out unrecorded work.
+
 Reviews saved by v0.4.2 and earlier keep their session lines in the Checks
 tab and show no Sessions tab. Refreshing such a review moves the sessions into
 the tab.
@@ -511,6 +516,12 @@ Cases still **not qualified** live are:
 | `0.13.7` | `f1081127` | 2026-12-20 | Linux | Failure: unreadable / nonexistent repository Change URL | Passed: `Entire could not resolve one accessible repository with this forge-qualified name` |
 | `0.13.7` | `82983d92` | 2026-12-20 | Linux | Open a Change and expand source context offline (`unshare --user --map-current-user --net`) | Passed. Both reported `Entire API read failed. Check entire login, CLI 0.12.2 or newer, and network access.` |
 | `0.13.7` | `82983d92` | 2026-12-20 | Linux | Select diff lines on a live Change and choose **Export selected context** | Passed. The export dialog showed the selected range and created a private JSON file. |
+| `0.13.7` | `9ac3ef9f` | 2026-12-21 | Linux | Opt-in publishing and approval ([#181](https://github.com/zzwong/diffz/issues/181)) | Two low-severity findings left the Findings gate passing. A changed head blocked sending. Approval succeeded on the new head. Read-only reconciliation confirmed simulated unknown outcomes. |
+| `0.13.7` | `63c0b834` | 2026-12-22 | Linux | `--inspect --trail` and all eight live checks on two open Changes and one merged Change | All three opened. All 24 checks passed with fresh clones and a two-Change Trail. Discovery flagged possible partial access. |
+
+The publishing run restored an unknown outbox state to test recovery. It did
+not interrupt a live write. Finding placement in Entire's web UI still needs
+visual confirmation.
 
 ### Live contract test
 
@@ -544,15 +555,18 @@ body, stderr, a token, or account data.
 ## Roadmap
 
 [Full support is tracked in #175](https://github.com/zzwong/diffz/issues/175).
-The following areas remain separate from opening one Change:
 
-| Area | Tracking | Completion criteria |
-| --- | --- | --- |
-| Commit, compare, and source links | [#180](https://github.com/zzwong/diffz/issues/180) | Establish canonical URL and immutable source-permalink contracts; support root/merge commit semantics, encoded refs, and complete diff coverage. |
-| Multi-Change Trails | [#239](https://github.com/zzwong/diffz/issues/239) | The Change picker, its partial-access notice, and the command that reopens the picker for the parent Trail of the open Change are included. |
-| Review and CI context | [#238](https://github.com/zzwong/diffz/issues/238) | Saved gate/CI status, reviewer states, on-demand approval history ([#239](https://github.com/zzwong/diffz/issues/239)), an on-demand list of findings and discussions, and findings placed on diff lines when their location matches the displayed head are included. Add richer check history. |
-| Checkpoints and sessions | [#179](https://github.com/zzwong/diffz/issues/179), [#240](https://github.com/zzwong/diffz/issues/240) | The Sessions tab lists up to ten typed sessions with their coverage and links to the Change on Entire. Sessions per file and checkpoint linkage remain (#240); transcripts stay on Entire. |
-| Live and desktop qualification | [#182](https://github.com/zzwong/diffz/issues/182) | Complete the authenticated and native cases above and record versions, identities, outcomes, and remaining limitations. |
+Diffz supports the Trail picker, findings and discussions, approval history,
+session summaries and per-file checkpoints. [Publishing](#publishing) requires
+an explicit launch flag.
+
+- [Linux verification](https://github.com/zzwong/diffz/issues/182) still needs
+  the web observations and a standalone discussion. The live QA repository
+  had session capture disabled. Populated session rows were tested with fixtures.
+- [Publishing verification](https://github.com/zzwong/diffz/issues/181) still
+  needs the web placement and interruption checks described above.
+- [Hosted commit and compare browsing](https://github.com/zzwong/diffz/issues/180)
+  was closed as not planned. Use local Git reviews in a clone for those cases.
 
 ## Research baseline and primary sources
 
