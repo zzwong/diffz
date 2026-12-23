@@ -136,6 +136,7 @@ pub struct ListRow {
     title_role: Ty,
     matches: Vec<Range<usize>>,
     detail: Option<SharedString>,
+    wrap_detail: bool,
     leading: Option<AnyElement>,
     tail: Option<SharedString>,
     tail_mono: bool,
@@ -166,6 +167,7 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         title_role: Ty::Body,
         matches: Vec::new(),
         detail: None,
+        wrap_detail: false,
         leading: None,
         tail: None,
         tail_mono: false,
@@ -228,6 +230,12 @@ impl ListRow {
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self
+    }
+
+    /// Let a summary grow with its text in lists with variable row heights.
+    pub(crate) fn wrapped_detail(mut self, detail: impl Into<SharedString>) -> Self {
+        self.wrap_detail = true;
+        self.detail(detail)
     }
 
     pub fn leading(mut self, el: impl IntoElement) -> Self {
@@ -514,8 +522,13 @@ impl ListRow {
                             div()
                                 .ty(Ty::Caption)
                                 .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
+                                .map(|d| {
+                                    if self.wrap_detail {
+                                        d.whitespace_normal()
+                                    } else {
+                                        d.text_ellipsis().whitespace_nowrap()
+                                    }
+                                })
                                 .text_color(detail_ink)
                                 .child(body),
                         )
@@ -984,6 +997,32 @@ mod tests {
             assert_eq!(row.title.as_str(), full);
             assert_eq!(row.tooltip.as_deref(), Some(full.as_str()));
         }
+    }
+
+    #[gpui_kit::test]
+    fn wrapped_summaries_grow_without_changing_fixed_height_rows(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+
+        struct Sample;
+        impl Render for Sample {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let detail = "1 line widens what an agent or workflow may do";
+                let row = |id| list_row(id, "Permissions", Skin::new(true)).on_click(|_, _, _| {});
+                div()
+                    .w(px(140.))
+                    .child(row("fixed").detail(detail))
+                    .child(row("wrapped").wrapped_detail(detail))
+                    .child(row("next"))
+            }
+        }
+        let (_, visual) = cx.add_window_view(|_, _| Sample);
+        visual.update(|w, cx| {
+            w.render_frame(cx);
+            let fixed = w.find("fixed").bounds();
+            let wrapped = w.find("wrapped").bounds();
+            assert!(wrapped.size.height > fixed.size.height);
+            assert!(wrapped.bottom() <= w.find("next").bounds().top());
+        });
     }
 
     #[gpui_kit::test]
