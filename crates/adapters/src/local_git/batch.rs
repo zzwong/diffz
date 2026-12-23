@@ -123,7 +123,7 @@ impl LocalGit {
                     return Vec::new();
                 }
                 match self.object_of(repo, file, side, cancel.clone()) {
-                    Ok(oid) if side == Side::Right && repo.capture == LocalCapture::WorkingTree => {
+                    Ok(oid) if side == Side::Right && repo.capture.reads_worktree() => {
                         results.push(
                             read_worktree(&repo.root, side_path(file, side), &oid)
                                 .unwrap_or_else(|e| FileRead::Unavailable(e.to_string())),

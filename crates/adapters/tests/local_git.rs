@@ -135,6 +135,7 @@ fn entire_remotes_review_all_local_modes_without_touching_repository_state() {
             ),
             (LocalMode::Staged, "staged"),
             (LocalMode::WorkingTree, "unstaged"),
+            (LocalMode::Changes, "unstaged"),
         ] {
             let snapshot = reader
                 .snapshot(root, mode, Cancellation::default())
@@ -174,7 +175,7 @@ fn assert_blank_context_survives_config(
     match &mode {
         LocalMode::Compare { .. } => git(d.path(), &["commit", "-am", "change"]),
         LocalMode::Staged => git(d.path(), &["add", "."]),
-        LocalMode::WorkingTree => {}
+        LocalMode::WorkingTree | LocalMode::Changes => {}
     }
 
     let g = LocalGit::new(program);
@@ -334,7 +335,7 @@ fn assert_submodule_format_survives_config(
             git(d.path(), &["commit", "-m", "change"]);
         }
         LocalMode::Staged => git(d.path(), &["add", "a-submodule", "z.txt"]),
-        LocalMode::WorkingTree => {}
+        LocalMode::WorkingTree | LocalMode::Changes => {}
     }
 
     let g = LocalGit::new(program);
@@ -1340,4 +1341,108 @@ exec git "$@"
             if change { 6 } else { 2 }
         );
     }
+}
+
+#[test]
+fn all_changes_capture_the_net_worktree_without_writing() {
+    use diffz_core::{
+        domain::{LocalCapture, Side},
+        revisions::BlobRead,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-b", "main"]);
+    git(root, &["config", "user.email", "test@example.invalid"]);
+    git(root, &["config", "user.name", "Test"]);
+    git(root, &["config", "commit.gpgsign", "false"]);
+    for name in ["mixed", "gone", "restored", "unstaged"] {
+        std::fs::write(root.join(name), "base\n").unwrap();
+    }
+    std::fs::write(root.join(".gitignore"), "ignored\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-m", "base"]);
+    for name in ["mixed", "new", "restored"] {
+        std::fs::write(root.join(name), "index\n").unwrap();
+    }
+    git(root, &["rm", "gone"]);
+    git(root, &["add", "."]);
+    std::fs::write(root.join("restored"), "base\n").unwrap();
+    for name in ["mixed", "unstaged", "fresh", "ignored"] {
+        std::fs::write(root.join(name), "disk\n").unwrap();
+    }
+    std::fs::write(root.join("image"), b"\0abc").unwrap();
+    let before = repository_files(root);
+    let reader = LocalGit::new(resolve_program("git").unwrap());
+    let s = reader
+        .snapshot(root, LocalMode::Changes, Cancellation::default())
+        .unwrap();
+    assert!(s.verify_identity());
+    let local = s.local.as_ref().unwrap();
+    assert_eq!(local.capture, LocalCapture::Changes);
+    assert!(local.base.is_some());
+    let mut paths: Vec<_> = s.patch.files.iter().map(|f| f.display_path()).collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        ["fresh", "gone", "image", "mixed", "new", "unstaged"]
+    );
+    let file = |name| {
+        s.patch
+            .files
+            .iter()
+            .find(|f| f.display_path() == name)
+            .unwrap()
+    };
+    assert_eq!(file("gone").kind, Deleted);
+    assert_eq!(file("new").kind, Added);
+    assert_eq!(file("fresh").kind, Added);
+    assert_eq!(file("mixed").line(Side::Left, 1).unwrap().text(), "base");
+    assert_eq!(file("mixed").line(Side::Right, 1).unwrap().text(), "disk");
+    assert_eq!(file("image").content, ContentKind::Binary);
+    assert_eq!(
+        reader.read_blob(
+            local,
+            file("image"),
+            Side::Right,
+            100,
+            Cancellation::default()
+        ),
+        BlobRead::Bytes(b"\0abc".to_vec())
+    );
+    assert!(repository_files(root) == before);
+
+    std::fs::write(root.join("gone"), "replacement\n").unwrap();
+    let error = reader
+        .snapshot(root, LocalMode::Changes, Cancellation::default())
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("staged for deletion and recreated")
+    );
+}
+
+#[test]
+fn all_changes_before_the_first_commit_use_the_empty_tree() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    git(root, &["init", "-b", "main"]);
+    std::fs::write(root.join("mixed"), "index\n").unwrap();
+    git(root, &["add", "."]);
+    std::fs::write(root.join("mixed"), "disk\n").unwrap();
+    std::fs::write(root.join("fresh"), "disk\n").unwrap();
+    let before = repository_files(root);
+    let reader = LocalGit::new(resolve_program("git").unwrap());
+    let s = reader
+        .snapshot(root, LocalMode::Changes, Cancellation::default())
+        .unwrap();
+    assert_eq!(s.patch.files.len(), 2);
+    for f in &s.patch.files {
+        assert_eq!(f.kind, Added);
+        assert_eq!(
+            f.line(diffz_core::domain::Side::Right, 1).unwrap().text(),
+            "disk"
+        );
+    }
+    assert_eq!(repository_files(root), before);
 }

@@ -9,6 +9,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Review staged, unstaged and untracked edits together with **All changes**
+  in Open source or `diffz --changes .`. A partially staged file appears once.
 - Install the diffz skill for Codex or Claude Code with `diffz skills install`
   or `diffz skills install --claude`. Ask the agent to open a change in diffz
   or suggest where to start reading.

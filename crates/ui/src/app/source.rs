@@ -153,7 +153,14 @@ impl Workbench {
                 .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
             self.source_mode = mode;
         }
-        self.detected = found.map(|f| f.label);
+        // A directory identifies a repository, not which changes to review.
+        // Keep the chosen scope's help visible instead of advertising Working tree.
+        self.detected = found
+            .filter(|f| {
+                !matches!(f.request, OpenRequest::LocalWorktree(_))
+                    || self.source_mode == SourceMode::Worktree
+            })
+            .map(|f| f.label);
         cx.notify();
     }
     fn mode_hint(&self, mode: &SourceMode) -> String {
@@ -191,6 +198,7 @@ impl Workbench {
         match request {
             OpenRequest::Remote { address, .. } => format!("Opening {address}…"),
             OpenRequest::LocalGit { .. }
+            | OpenRequest::LocalChanges(_)
             | OpenRequest::LocalIndex(_)
             | OpenRequest::LocalWorktree(_) => "Opening local repository…".into(),
             OpenRequest::Resume(_) => "Resuming saved review…".into(),
@@ -497,6 +505,7 @@ impl Workbench {
                 self.loading_request,
                 Some(
                     OpenRequest::LocalGit { .. }
+                        | OpenRequest::LocalChanges(_)
                         | OpenRequest::LocalIndex(_)
                         | OpenRequest::LocalWorktree(_)
                 )
@@ -982,6 +991,7 @@ impl Workbench {
         self.showing_home = false;
         if let Some(
             OpenRequest::LocalGit { root, .. }
+            | OpenRequest::LocalChanges(root)
             | OpenRequest::LocalIndex(root)
             | OpenRequest::LocalWorktree(root),
         ) = &self.last_request
@@ -1875,8 +1885,12 @@ fn handoff_blocker(saving: bool, composing: bool, previewing: bool) -> Option<&'
 fn mode_after_detection(chosen: &SourceMode, found: Option<&OpenRequest>) -> SourceMode {
     match found {
         Some(OpenRequest::Remote { provider, .. }) => SourceMode::Remote(provider.clone()),
+        Some(OpenRequest::LocalChanges(_)) => SourceMode::Changes,
         Some(OpenRequest::LocalWorktree(_)) => match chosen {
-            SourceMode::Compare | SourceMode::Staged | SourceMode::Worktree => chosen.clone(),
+            SourceMode::Compare
+            | SourceMode::Changes
+            | SourceMode::Staged
+            | SourceMode::Worktree => chosen.clone(),
             _ => SourceMode::Worktree,
         },
         Some(_) => SourceMode::Patch,
@@ -2633,6 +2647,10 @@ mod tests {
         assert_eq!(
             mode_after_detection(&SourceMode::Compare, Some(&local)),
             SourceMode::Compare
+        );
+        assert_eq!(
+            mode_after_detection(&SourceMode::Changes, Some(&local)),
+            SourceMode::Changes
         );
         assert_eq!(
             mode_after_detection(&SourceMode::Staged, Some(&local)),

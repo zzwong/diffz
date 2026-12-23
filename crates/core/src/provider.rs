@@ -38,6 +38,7 @@ pub enum OpenRequest {
         base: String,
         head: String,
     },
+    LocalChanges(PathBuf),
     LocalIndex(PathBuf),
     LocalWorktree(PathBuf),
     Resume(SnapshotId),

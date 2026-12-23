@@ -77,6 +77,7 @@ pub(crate) enum SourceMode {
     Patch,
     Compare,
     Staged,
+    Changes,
     Worktree,
 }
 /// The approval history of the active Entire Change, read when the user first
