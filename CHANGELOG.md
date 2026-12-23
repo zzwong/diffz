@@ -7,6 +7,14 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Install the diffz skill for Codex or Claude Code with `diffz skills install`
+  or `diffz skills install --claude`. Ask the agent to open a change in diffz
+  or suggest where to start reading.
+- Read a selected context export with `diffz feedback FILE`. Exports from
+  local commit comparisons now include the reviewed head revision.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

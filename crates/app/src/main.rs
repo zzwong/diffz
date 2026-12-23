@@ -19,6 +19,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
+mod agent;
 #[cfg(all(target_os = "linux", feature = "desktop"))]
 mod code_font;
 
@@ -40,6 +41,12 @@ Usage:
   diffz --staged /repo
   diffz --worktree /repo
   diffz --fixture F01
+
+Agent integration:
+  diffz skills get                  Print the bundled agent skill
+  diffz skills install [--claude]   Install for this user in .agents or .claude
+  diffz skills check [--claude]     Check the installed copy against this build
+  diffz feedback FILE               Read a selected context export as JSON
 
 Options:
   --pr OWNER/REPO#N         Open a pull request on GitHub, fetched by the installed gh
@@ -693,6 +700,11 @@ fn run(activation_token: Option<String>) -> Result<()> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let Some(text) = early_exit(&args) {
         return print(&text);
+    }
+    match args.as_slice() {
+        [cmd, rest @ ..] if cmd == "skills" && !rest.is_empty() => return agent::skills(rest),
+        [cmd, path] if cmd == "feedback" => return agent::feedback(path.as_ref()),
+        _ => (),
     }
     if args == ["--gallery"] {
         #[cfg(feature = "desktop")]

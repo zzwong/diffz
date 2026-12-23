@@ -50,7 +50,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" != pull_request || -z "$PR_BASE_SHA" ]] \
             || ! git diff --quiet "$PR_BASE_SHA" HEAD -- packaging/arch/PKGBUILD; then
             if ! git diff --quiet "$_commit" HEAD -- \
-              Cargo.toml Cargo.lock rust-toolchain.toml crates fixtures \
+              Cargo.toml Cargo.lock rust-toolchain.toml crates fixtures skills/diffz \
               packaging/linux LICENSE THIRD_PARTY_NOTICES.md; then
               echo 'Update the Arch source commit and checksum to include the application changes.' >&2
               exit 1

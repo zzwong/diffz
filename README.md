@@ -44,6 +44,12 @@ For hosted reviews, sign in with [`gh`, `glab`, or `entire`](docs/install.md#ext
 
 [Usage guide](docs/usage.md) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Themes](docs/themes.md)
 
+Ask your coding agent to open a change in diffz or work through [notes you share](docs/usage.md#review-with-a-coding-agent).
+
+```sh
+npx skills add zzwong/diffz --skill diffz
+```
+
 ## Review walkthroughs
 
 <p align="center">

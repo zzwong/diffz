@@ -998,18 +998,7 @@ impl Workbench {
                     .into();
             return;
         };
-        let notes = a
-            .drafts
-            .iter()
-            .filter(|d| {
-                d.file == selection.start.file
-                    && d.side == selection.start.side
-                    && d.line >= selection.start.line.min(selection.end.line)
-                    && d.start_line <= selection.start.line.max(selection.end.line)
-            })
-            .map(|d| d.body.clone())
-            .collect();
-        match ContextExport::selected(&a.snapshot, selection, notes) {
+        match ContextExport::from_drafts(&a.snapshot, selection, &a.drafts) {
             Ok(c) => {
                 self.export_context = Some(c);
                 self.set_panel(Panel::Export);
