@@ -1,12 +1,23 @@
-# diffz
+<h1 align="center">diffz</h1>
 
-Native code review for GitHub, GitLab, Entire, and local Git.
+<p align="center">Native code review for GitHub, GitLab, Entire, and local Git.</p>
 
-[![Play “Look closer”, a 40-second review of workflow permissions in diffz.](packaging/site/poster.png)](https://zzwong.github.io/diffz/watch.html)
+<p align="center">
+  <a href="docs/install.md#build-from-source"><img src="https://img.shields.io/badge/Rust-GPUI-42567a?style=flat-square&amp;labelColor=202a3c&amp;logo=rust&amp;logoColor=ffffff" alt="Built with Rust and GPUI"></a>
+  <a href="docs/install.md#linux-packages"><img src="https://img.shields.io/badge/Linux-x86__64-286454?style=flat-square&amp;labelColor=202a3c&amp;logo=linux&amp;logoColor=ffffff" alt="Linux x86_64"></a>
+  <a href="docs/install.md#macos-dmg"><img src="https://img.shields.io/badge/macOS%2015%2B-Apple%20Silicon-286454?style=flat-square&amp;labelColor=202a3c&amp;logo=apple&amp;logoColor=ffffff" alt="macOS 15 or later on Apple Silicon"></a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
+  <img src="docs/screenshot.png" alt="The diffz reader shows the changed files and an inline discussion about retrying failed uploads in upload.rs.">
+</picture>
+
+<p align="center">
+  <a href="#installing">Install</a> · <a href="#review-walkthroughs">Walkthroughs</a> · <a href="https://zzwong.github.io/diffz/watch.html">Watch demo (40s)</a>
+</p>
 
 ## Installing
-
-Linux (x86_64) and macOS 15 or later (Apple Silicon).
 
 ```sh
 curl -fsSL https://zzwong.github.io/diffz/install.sh | sh
@@ -33,10 +44,19 @@ For hosted reviews, sign in with [`gh`, `glab`, or `entire`](docs/install.md#ext
 
 ## Review walkthroughs
 
-| In the reader | In the inspector |
-| --- | --- |
-| [Read an inline reply](docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed) | [Find an agent’s changes](docs/walkthroughs.md#filter-files-by-entire-checkpoint) |
-| [Follow moved code](docs/walkthroughs.md#follow-moved-code-between-files) | [Check workflow permissions](docs/walkthroughs.md#review-workflow-permissions) |
+<p align="center">
+  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed"><img src="docs/previews/reader.png" width="392" alt="An inline reply explains why a 403 stops the upload."></a>
+  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint"><img src="docs/previews/entire.png" width="392" alt="Sessions lists the two files changed in a Codex checkpoint."></a>
+  <a href="docs/walkthroughs.md#follow-moved-code-between-files"><img src="docs/previews/moved-code.png" width="392" alt="The Moved code lens connects four lines in plan.rs to their new location in release.rs."></a>
+  <a href="docs/walkthroughs.md#review-workflow-permissions"><img src="docs/previews/lenses.png" width="392" alt="The Permissions lens shows a workflow changing from read to write access."></a>
+</p>
+
+<p align="center">
+  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed">Inline&nbsp;replies</a> ·
+  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint">Entire&nbsp;checkpoints</a> ·
+  <a href="docs/walkthroughs.md#follow-moved-code-between-files">Moved&nbsp;code</a> ·
+  <a href="docs/walkthroughs.md#review-workflow-permissions">Workflow&nbsp;permissions</a>
+</p>
 
 [Usage guide](docs/usage.md) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Themes](docs/themes.md) · [Contributing](CONTRIBUTING.md)
 
