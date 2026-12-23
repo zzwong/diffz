@@ -1,8 +1,94 @@
 # Usage reference
 
-This page covers CLI automation, ref comparisons, local commit views, review
-scope rules, publishing details, and keyboard shortcuts. For a quick start, see
-the [README](../README.md#usage).
+[Quick start](../README.md#usage) · [Walkthroughs](walkthroughs.md) · [Keyboard shortcuts](#keyboard-shortcuts-and-navigation)
+
+## Open a review
+
+```sh
+diffz                                  # open Home
+diffz owner/repo#123                   # GitHub pull request (or full URL)
+diffz 'group/project!123'              # GitLab merge request (or full URL)
+diffz https://entire.com/et/acme/-/trails/42/changes/widget/7  # Entire Change
+diffz https://github.com/owner/repo/compare/v1.0...v2.0        # ref compare (read-only)
+diffz change.patch                     # unified diff file
+diffz --git /repo --base main --head HEAD  # base...head between any two revisions
+diffz --staged /repo                   # staged changes against HEAD
+diffz --worktree /repo                 # unstaged and untracked changes
+diffz --resume SNAPSHOT_ID             # reopen a saved review
+diffz --fixture F01                    # bundled sample review
+```
+
+With no argument, diffz opens **Home** or resumes your last review if
+configured. Choose **Open** to paste a URL, pick a patch or compare local
+changes. Outside a text field, paste an address with `Cmd+V` on macOS
+or `Ctrl+V` on Linux.
+
+An existing file takes precedence over an address. Use `--patch`, `--pr`,
+`--mr`, `--compare` or `--trail` to specify the source.
+
+### In the reader
+
+- Select the title in **Files** to read the description or Trail intent.
+- Press `S` to change the [review scope](#review-scope). **Mark Reviewed**
+  advances to the next unreviewed file.
+- Hide the sidebar with `Cmd+B` or `Ctrl+B`. Use **Files** below the diff
+  to pick another file without pinning the sidebar.
+- Expand a thread or finding below its line. Choose **Open** for the full
+  controls. In narrow windows, use the gutter mark.
+- Press `F1` for shortcuts or `Cmd+K` / `Ctrl+K` for the command palette.
+
+### Tools and storage
+
+diffz reads repositories without checking out files, staging changes or
+writing to the working tree. Network requests use `gh`, `glab`, `entire` or
+`curl`. Run `diffz --help` for options and `diffz --doctor` to check tools,
+including optional [video support](video.md) on Linux.
+
+Saved reviews, drafts, settings and `diffz.log` share a state directory.
+Use `--state-dir` to choose a different one.
+
+| System | Default location |
+| --- | --- |
+| macOS | `~/Library/Application Support/diffz` |
+| Linux | `$XDG_STATE_HOME/diffz` or `~/.local/state/diffz` |
+
+## GitHub access and saved reviews
+
+### Authentication
+
+- On github.com, diffz uses your `gh` login, `GH_TOKEN` or `GITHUB_TOKEN`.
+- For other hosts, use `gh auth login --hostname HOST`. The GitHub adapter
+  uses the stored login for that host and ignores token variables.
+- Other adapters receive none of the four GitHub CLI token variables.
+
+### Opening a pull request
+
+On github.com, diffz checks the account and pull request with read-only
+GraphQL queries through `gh`. REST supplies metadata if GraphQL is unavailable.
+
+A single commit directly on the base tip with no discussion and up to
+100 text files can open from a commit diff. Other changes use the pull
+request diff and file list.
+
+When reopening an eligible review, diffz checks the account, repository,
+revisions, ancestry and full file list against GitHub before reusing the
+patch. It refreshes the description, review state and checks on every open.
+
+GitHub API reads and writes share six slots per reader. If GitHub reports
+a rate limit, diffz pauses new requests for that quota or host. Wait for
+the indicated interval before trying again.
+
+### While GitHub responds
+
+Saved lines can be stale, even if a public repository has since become
+private. Only snapshots recorded as public on github.com qualify.
+
+| Action | What appears |
+| --- | --- |
+| Open a new window | Up to 40 lines from the first saved hunk, read-only. The live review replaces them on success. A failed open clears them. |
+| Switch to another review | A read-only card with up to eight saved lines. The current review keeps focus and receives commands until the switch finishes. |
+| Refresh the current review | No card. |
+| Resume from Home | The saved snapshot is available offline. |
 
 ## Background launch and JSON output
 
@@ -301,3 +387,8 @@ Scrolling stops at a file's first and last line. Lift your finger and scroll
 again in the same direction to fill the edge indicator and move to the
 neighbouring file. Touchpad flicks coast with inertia on Linux as well as
 macOS. Click `+` in the gutter to start a comment anchored to that line.
+
+## Related guides
+
+- [Installation](install.md) · [Linux packages](linux.md) · [Entire setup](entire.md) · [Themes](themes.md)
+- [Extensions](extensions.md) · [Design](design.md) · [Performance](performance.md) · [Releases](releasing.md)

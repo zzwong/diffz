@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Looks good. — diffz</title>
+    <meta name="description" content="Two agents changed five files. Follow a code review in diffz and spot the extra permission in 40 seconds.">
+    <meta property="og:image" content="https://zzwong.github.io/diffz/poster.png">
+    <style>
+      body {
+        margin: 0;
+        background: #0f0f0e;
+        color: #f4f2e8;
+        font: 14px system-ui, sans-serif;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: grid;
+        place-content: center;
+        text-align: center;
+      }
+      video {
+        display: block;
+        width: min(100vw, 1920px);
+        max-height: calc(100vh - 3rem);
+        max-height: calc(100dvh - 3rem);
+        aspect-ratio: 16 / 9;
+        object-fit: contain;
+      }
+      a { color: inherit; line-height: 3rem; text-underline-offset: 3px; }
+      a:hover, a:focus-visible { color: #e5fb39; }
+    </style>
+  </head>
+  <body>
+    <video controls autoplay playsinline poster="poster.png" src="review.mp4"
+           aria-label="Looks good. A 40-second code review in diffz." aria-describedby="story">
+      <a href="review.mp4">Play the diffz demo</a>
+    </video>
+    <p id="story" hidden>
+      Two agents changed five files. The reviewer filters by checkpoint,
+      follows a function from plan.rs to release.rs and spots a change from
+      read to write in the release workflow. The permission applies to every
+      job. On line 8 the reviewer drafts “Can we keep tests read-only?”
+    </p>
+    <a href="https://github.com/zzwong/diffz">diffz on GitHub</a>
+  </body>
+</html>

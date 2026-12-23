@@ -34,7 +34,7 @@ jobs:
       - name: Stage Pages content
         run: |
           mkdir -p _site
-          cp packaging/site/index.html packaging/site/review.mp4 scripts/install.sh docs/*.mp4 _site/
+          cp packaging/site/index.html packaging/site/watch.html packaging/site/poster.png packaging/site/review.mp4 scripts/install.sh docs/*.mp4 _site/
 
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
