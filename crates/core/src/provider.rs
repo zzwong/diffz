@@ -194,6 +194,15 @@ impl From<&str> for ServiceError {
 }
 /// Call synchronous implementations from a bounded worker, never during GPUI update or render.
 pub trait WorkbenchServices: Send + Sync {
+    /// Read only the report explicitly selected by the reviewer.
+    fn check_findings_report(
+        &self,
+        _snapshot: &Snapshot,
+        _path: &std::path::Path,
+    ) -> Result<crate::findings::Report, ServiceError> {
+        Err("Findings reports are unavailable.".into())
+    }
+
     /// Worker only, after video eligibility checks. May block on the first local
     /// probe. Only process shutdown can interrupt the shared discovery.
     fn discover_video_decoder(

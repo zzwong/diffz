@@ -70,6 +70,7 @@ Options:
   --foreground              Run the window in this process and wait until it closes
   --json                    Report the handoff or launch as one JSON line on stdout
   --inspect                 Print the snapshot currently loaded as JSON and stop
+  --findings FILE           With --inspect --git, print a checked report instead
   --doctor                  Check which external tools exist, then exit
   --probe FILE              Write a report on native text measurement; requires --probe-output
   --probe-output PATH       Destination for the JSON report written by --probe
@@ -99,6 +100,7 @@ struct Options {
     gitlab_writes: bool,
     allow_entire_writes: bool,
     inspect: bool,
+    findings: Option<PathBuf>,
     foreground: bool,
     json: bool,
     font: Option<String>,
@@ -121,6 +123,7 @@ fn parse_with_detect(
     let mut gitlab_writes = false;
     let mut allow_entire_writes = false;
     let mut inspect = false;
+    let mut findings = None;
     let mut positional = false;
     let mut foreground = false;
     let mut json = false;
@@ -202,6 +205,11 @@ fn parse_with_detect(
                 set_source(&mut source, compare_request(text_argument(next()?, flag)?)?)?
             }
             "--inspect" => inspect = true,
+            "--findings" => {
+                if findings.replace(PathBuf::from(next()?)).is_some() {
+                    bail!("pass only one --findings report")
+                }
+            }
             "--foreground" => foreground = true,
             "--json" => json = true,
             "--font" => font = Some(text_argument(next()?, flag)?),
@@ -227,6 +235,9 @@ fn parse_with_detect(
         *b = base;
         *h = head;
     }
+    if findings.is_some() && (!inspect || !matches!(request, Some(OpenRequest::LocalGit { .. }))) {
+        bail!("--findings requires --inspect and --git")
+    }
     if probe.is_some() != probe_output.is_some() {
         bail!("pass --probe together with --probe-output")
     }
@@ -241,6 +252,7 @@ fn parse_with_detect(
         gitlab_writes,
         allow_entire_writes,
         inspect,
+        findings,
         foreground,
         json,
         font,
@@ -869,6 +881,13 @@ fn run(activation_token: Option<String>) -> Result<()> {
         }
         diffz_core::timing::mark("releases");
         let mut out = BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+        if let Some(path) = options.findings {
+            let report = services.check_findings_report(&snapshot, &path)?;
+            return write_line(&mut out, |w| {
+                serde_json::to_writer_pretty(w, &report).map_err(Into::into)
+            })
+            .context("failed writing findings to stdout");
+        }
         return write_line(&mut out, |w| {
             serde_json::to_writer_pretty(w, &snapshot).map_err(Into::into)
         })
@@ -1123,6 +1142,7 @@ mod tests {
     #[test]
     fn all_value_flags_keep_the_missing_value_diagnostic() {
         for flag in [
+            "--findings",
             "--fixture",
             "--patch",
             "--pr",

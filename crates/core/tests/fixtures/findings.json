@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "tool": "API check",
+  "repository": "/example/relay",
+  "base": "d98bec4e1e62d2134b176272fd06e145bb92cc4d",
+  "head": "a45f8cfb4f98327d198e69f716ced3c504645644",
+  "complete": false,
+  "coverage": "Checked public types and direct callers in src. Downstream crates were unavailable.",
+  "findings": [
+    {
+      "title": "Retry counts now stop at 255",
+      "explanation": "The public attempts field changed from u32 to u8. Existing configurations with 256 or more attempts no longer fit.",
+      "path": "src/retry.rs",
+      "side": "Right",
+      "start": 3,
+      "selected_text": "    pub attempts: u8,"
+    },
+    {
+      "title": "The client still returns u32",
+      "explanation": "tries returns retry.attempts directly. The caller needs a conversion or a matching return type.",
+      "path": "src/client.rs",
+      "side": "Right",
+      "start": 1
+    },
+    {
+      "title": "Retry delay is zero",
+      "explanation": "A previous run reported a tight retry loop. Check the default delay before requesting a change.",
+      "head": "f276a37d085152cdfb279b9e5757239d991d039b",
+      "path": "src/retry.rs",
+      "side": "Right",
+      "start": 11
+    },
+    {
+      "title": "Removed default attempt count",
+      "explanation": "Consumers that import the old constant need a replacement.",
+      "path": "src/defaults.rs",
+      "side": "Left",
+      "start": 1
+    },
+    {
+      "title": "The old options type accepted larger values",
+      "explanation": "Compare the field types before and after the module move.",
+      "path": "src/options.rs",
+      "side": "Left",
+      "start": 2,
+      "end": 3,
+      "selected_text": "pub struct Retry {\n    pub attempts: u32,"
+    },
+    {
+      "title": "Check the migration guide",
+      "explanation": "No line was supplied for the documentation review.",
+      "path": "README.md",
+      "side": "Right"
+    }
+  ]
+}

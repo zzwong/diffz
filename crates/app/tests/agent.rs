@@ -127,3 +127,88 @@ fn feedback_reads_only_the_selected_export() {
         .unwrap();
     assert!(!read().status.success());
 }
+
+#[test]
+fn findings_require_an_explicit_local_comparison_and_leave_inspection_usable() {
+    use serde_json::{Value, json};
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("relay");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=Reviewer",
+                "-c",
+                "user.email=review@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{:?}", result.stderr);
+    };
+    git(&["init", "-b", "main"]);
+    fs::write(repo.join("policy"), "old\n").unwrap();
+    git(&["add", "policy"]);
+    git(&["commit", "-m", "base"]);
+    git(&["checkout", "-b", "change"]);
+    fs::write(repo.join("policy"), "new\n").unwrap();
+    git(&["commit", "-am", "head"]);
+    let run = |args: &[&str]| app(home.path()).args(args).output().unwrap();
+    let inspect = || {
+        let out = run(&["--git", "relay", "--inspect"]);
+        assert!(out.status.success(), "{:?}", out.stderr);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let snapshot = inspect();
+    let report = home.path().join("review.json");
+    let mut input = json!({
+        "version":1, "repository":snapshot["local"]["root"],
+        "base":snapshot["local"]["base"],"head":snapshot["local_head"],
+        "tool":"Example","complete":false,"coverage":"Only policy",
+        "findings":[{"title":"Policy changed","explanation":"Check the new policy.",
+            "path":"policy","start":1,"side":"Right","selected_text":"new"}]
+    });
+    let check = || run(&["--git", "relay", "--inspect", "--findings", "review.json"]);
+    fs::write(&report, input.to_string()).unwrap();
+    let output = check();
+    assert!(output.status.success());
+    let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(checked["findings"][0]["target"]["path"], "policy");
+    assert_eq!(checked["complete"], false);
+    for args in [
+        &["--git", "relay", "--findings", "review.json"][..],
+        &[
+            "--inspect",
+            "--changes",
+            "relay",
+            "--findings",
+            "review.json",
+        ],
+        &[
+            "--inspect",
+            "--git",
+            "relay",
+            "--findings",
+            "review.json",
+            "--findings",
+            "other.json",
+        ],
+    ] {
+        assert!(!run(args).status.success());
+    }
+    input["findings"][0]["path"] = json!("../file");
+    for bytes in [
+        input.to_string().into_bytes(),
+        vec![b' '; diffz_core::findings::MAX_BYTES + 1],
+        b"{".to_vec(),
+    ] {
+        fs::write(&report, bytes).unwrap();
+        let out = check();
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+    assert_eq!(inspect()["id"], snapshot["id"]);
+}
