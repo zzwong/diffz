@@ -65,6 +65,7 @@ impl Workbench {
                 base: self.base_input.read(cx).value().to_string(),
                 head: self.head_input.read(cx).value().to_string(),
             },
+            SourceMode::Changes => OpenRequest::LocalChanges(PathBuf::from(text)),
             SourceMode::Staged => OpenRequest::LocalIndex(PathBuf::from(text)),
             SourceMode::Worktree => OpenRequest::LocalWorktree(PathBuf::from(text)),
         };
@@ -620,6 +621,7 @@ impl Workbench {
                 [
                     (SourceMode::Patch, "Patch file", "/path/to/change.patch"),
                     (SourceMode::Compare, "Branches", "/path/to/repository"),
+                    (SourceMode::Changes, "All changes", "/path/to/repository"),
                     (SourceMode::Staged, "Staged", "/path/to/repository"),
                     (SourceMode::Worktree, "Working tree", "/path/to/repository"),
                 ]
@@ -632,6 +634,7 @@ impl Workbench {
         for (index, (mode, label, placeholder)) in modes.into_iter().enumerate() {
             let tile = match mode {
                 SourceMode::Remote(_) => None,
+                SourceMode::Changes => Some(Glyph::GitCompare),
                 SourceMode::Worktree => Some(Glyph::FolderGit),
                 SourceMode::Compare => Some(Glyph::GitBranch),
                 SourceMode::Staged => Some(Glyph::Layers),
@@ -671,6 +674,10 @@ impl Workbench {
             SourceMode::Compare => (
                 "Repository".into(),
                 "Compare two revisions from a local repository.".into(),
+            ),
+            SourceMode::Changes => (
+                "Repository".into(),
+                "Review staged, unstaged and untracked changes together against HEAD.".into(),
             ),
             SourceMode::Staged => (
                 "Repository".into(),

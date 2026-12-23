@@ -523,11 +523,13 @@ impl Button {
             .justify_center()
             .gap(SPACE_6)
             .when(self.tile, |d| {
-                d.flex_col().h(ROW_HEIGHT_TWO_LINE + SPACE_20).w(px(120.))
+                d.flex_col().h(ROW_HEIGHT_TWO_LINE + SPACE_20).w(px(98.))
             })
             .when(icon_only, |d| d.w(CONTROL_HEIGHT))
             .when(!icon_only, |d| {
-                d.px(if self.style == ButtonStyle::Quiet {
+                d.px(if self.tile {
+                    SPACE_6
+                } else if self.style == ButtonStyle::Quiet {
                     SPACE_8
                 } else {
                     SPACE_12

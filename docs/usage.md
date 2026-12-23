@@ -12,6 +12,7 @@ diffz https://entire.com/et/acme/-/trails/42/changes/widget/7  # Entire Change
 diffz https://github.com/owner/repo/compare/v1.0...v2.0        # ref compare (read-only)
 diffz change.patch                     # unified diff file
 diffz --git /repo --base main --head HEAD  # base...head between any two revisions
+diffz --changes /repo                  # all uncommitted changes against HEAD
 diffz --staged /repo                   # staged changes against HEAD
 diffz --worktree /repo                 # unstaged and untracked changes
 diffz --resume SNAPSHOT_ID             # reopen a saved review
@@ -28,6 +29,16 @@ still open, a short diff shows where you left off.
 
 An existing file takes precedence over an address. Use `--patch`, `--pr`,
 `--mr`, `--compare` or `--trail` to specify the source.
+
+Choose **All changes** in **Open source** or run `diffz --changes .` to see
+staged, unstaged and untracked files together. A partially staged file shows
+its current contents once. Edits that cancel out disappear. Before the first
+commit the comparison starts from an empty tree. Git ignores apply to new
+files. Use `--inspect --changes .` for the same snapshot as JSON.
+
+If a staged deletion and an untracked file share a path, use **Staged** and
+**Working tree** separately. The combined review stops to avoid showing two
+entries for one path.
 
 ### In the reader
 
@@ -209,8 +220,8 @@ Description tab, oldest first, each with its short SHA and subject.
 - **Open** on a commit opens that commit alone as a new local review against
   its first parent; a root commit opens against the empty tree.
 - A range with more than 500 commits lists the newest 500 and notes that the
-  list is truncated. `--staged` and `--worktree` reviews have no commit range
-  and show no commit list.
+  list is truncated. `--changes`, `--staged` and `--worktree` reviews have no
+  commit range and show no commit list.
 
 ## Pull request artifacts
 

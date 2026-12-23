@@ -19,6 +19,7 @@ For local work, check the repository root, current branch, upstream and
 | Request | Source arguments |
 | --- | --- |
 | Branch changes | `--git /repo --base origin/main --head HEAD` (use the actual base) |
+| All uncommitted changes | `--changes /repo` |
 | Staged changes | `--staged /repo` |
 | Unstaged and untracked files | `--worktree /repo` |
 | GitHub PR or GitLab MR | `--pr 'owner/repo#123'` or `--mr 'group/project!123'` |
@@ -26,8 +27,9 @@ For local work, check the repository root, current branch, upstream and
 | Hosted comparison or patch file | `--compare 'URL'` or `--patch /path/to/change.patch` |
 
 A branch comparison starts at the merge base and excludes uncommitted edits.
-If both staged and unstaged edits matter, explain the two scopes. Opening a
-second review switches the active reader away from the first.
+Use `--changes` for the net result against HEAD, including new files. If
+`--help` lacks that flag, explain the separate staged and working tree scopes
+before opening one. A second review replaces the first in the reader.
 
 ## Hand off or prepare a review
 

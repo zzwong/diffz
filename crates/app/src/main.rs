@@ -38,6 +38,7 @@ Usage:
   diffz --compare https://github.com/owner/repo/compare/v1.0...v2.0
   diffz --patch /path/to/change.patch
   diffz --git /repo --base main --head HEAD
+  diffz --changes /repo
   diffz --staged /repo
   diffz --worktree /repo
   diffz --fixture F01
@@ -55,6 +56,7 @@ Options:
   --compare URL             Open a GitHub or GitLab compare of two refs, read-only, fetched by gh or glab
   --patch FILE              Show a unified diff file
   --git REPO                Diff --base (default main) against --head (default HEAD)
+  --changes REPO            Compare HEAD with the working tree, including untracked files
   --staged REPO             Compare the index with HEAD
   --worktree REPO           Show changes that are unstaged or untracked
   --fixture ID              Load an offline fixture bundled with the binary
@@ -155,6 +157,10 @@ fn parse_with_detect(
                     base: String::new(),
                     head: String::new(),
                 },
+            )?,
+            "--changes" => set_source(
+                &mut source,
+                OpenRequest::LocalChanges(PathBuf::from(next()?)),
             )?,
             "--staged" => set_source(&mut source, OpenRequest::LocalIndex(PathBuf::from(next()?)))?,
             "--worktree" => set_source(
@@ -366,6 +372,7 @@ fn absolute(request: OpenRequest) -> Result<OpenRequest> {
             base,
             head,
         },
+        OpenRequest::LocalChanges(root) => OpenRequest::LocalChanges(std::path::absolute(root)?),
         OpenRequest::LocalIndex(root) => OpenRequest::LocalIndex(std::path::absolute(root)?),
         OpenRequest::LocalWorktree(root) => OpenRequest::LocalWorktree(std::path::absolute(root)?),
         request => request,
@@ -409,6 +416,7 @@ fn launch_args(
             "--head".into(),
             head.into(),
         ]),
+        Some(OpenRequest::LocalChanges(root)) => args.extend(["--changes".into(), root.into()]),
         Some(OpenRequest::LocalIndex(root)) => args.extend(["--staged".into(), root.into()]),
         Some(OpenRequest::LocalWorktree(root)) => args.extend(["--worktree".into(), root.into()]),
         Some(OpenRequest::Resume(id)) => args.extend(["--resume".into(), (&id.0).into()]),
@@ -950,7 +958,7 @@ mod tests {
     #[test]
     fn native_source_path_operands_are_lossless() {
         let path = non_unicode_argument();
-        for flag in ["--patch", "--git", "--staged", "--worktree"] {
+        for flag in ["--patch", "--git", "--changes", "--staged", "--worktree"] {
             let options = parse_pure([flag.into(), path.clone()]).unwrap();
             let expected = match flag {
                 "--patch" => OpenRequest::Patch(PathBuf::from(&path)),
@@ -959,6 +967,7 @@ mod tests {
                     base: "main".into(),
                     head: "HEAD".into(),
                 },
+                "--changes" => OpenRequest::LocalChanges(PathBuf::from(&path)),
                 "--staged" => OpenRequest::LocalIndex(PathBuf::from(&path)),
                 "--worktree" => OpenRequest::LocalWorktree(PathBuf::from(&path)),
                 _ => unreachable!(),
@@ -1005,7 +1014,7 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn json_rejects_unrepresentable_source_paths_before_dispatch() {
-        for flag in ["--patch", "--git", "--staged", "--worktree"] {
+        for flag in ["--patch", "--git", "--changes", "--staged", "--worktree"] {
             let error =
                 parse_pure([flag.into(), non_unicode_argument(), "--json".into()]).unwrap_err();
             assert_eq!(
@@ -1118,6 +1127,7 @@ mod tests {
             "--patch",
             "--pr",
             "--git",
+            "--changes",
             "--staged",
             "--worktree",
             "--resume",

@@ -31,6 +31,7 @@ pub enum LocalMode {
     Compare { base: String, head: String },
     Staged,
     WorkingTree,
+    Changes,
 }
 pub struct LocalGit {
     program: PathBuf,
@@ -152,6 +153,9 @@ impl LocalGit {
             // The counted patch parser requires a prefix even on blank context rows.
             "-c",
             "diff.suppressBlankEmpty=false",
+            // A stat-only change can otherwise refresh the index during git diff.
+            "-c",
+            "diff.autoRefreshIndex=false",
             "diff",
             "--no-color",
             "--no-ext-diff",
@@ -222,6 +226,7 @@ impl LocalGit {
         let capture = match mode {
             LocalMode::Compare { .. } => LocalCapture::Compare,
             LocalMode::Staged => LocalCapture::Staged,
+            LocalMode::Changes => LocalCapture::Changes,
             LocalMode::WorkingTree => LocalCapture::WorkingTree,
         };
         let (mut snapshot, base) = self.capture(&root, mode, cancel)?;
@@ -296,22 +301,24 @@ impl LocalGit {
                 }
                 Ok((s, Some(common)))
             }
-            LocalMode::Staged | LocalMode::WorkingTree => {
+            LocalMode::Staged | LocalMode::WorkingTree | LocalMode::Changes => {
                 let staged = matches!(mode, LocalMode::Staged);
-                // A staged review's base side is HEAD, which has none before the first commit.
-                // A working-tree review's base side is the index, which no commit holds.
-                let base = |cancel| {
-                    staged
-                        .then(|| self.resolve(&root, "HEAD", cancel).ok())
-                        .flatten()
+                let combined = matches!(mode, LocalMode::Changes);
+                let (scope, label) = if combined {
+                    ("changes", "All changes")
+                } else if staged {
+                    ("staged", "staged")
+                } else {
+                    ("worktree", "working tree + untracked")
                 };
-                let read = || {
-                    let args = if staged {
-                        vec!["--cached".into(), "--".into()]
+                let base = || -> Result<Option<String>> {
+                    if combined {
+                        self.changes_base(&root, cancel.clone()).map(Some)
+                    } else if staged {
+                        Ok(self.resolve(&root, "HEAD", cancel.clone()).ok())
                     } else {
-                        vec!["--".into()]
-                    };
-                    self.patch_bytes(&root, args, None, cancel.clone())
+                        Ok(None)
+                    }
                 };
                 let extras = |patch: &PatchReport| {
                     if staged {
@@ -321,7 +328,17 @@ impl LocalGit {
                     }
                 };
                 for _ in 0..3 {
-                    let before = base(cancel.clone());
+                    let before = base()?;
+                    let read = || {
+                        let mut args = Vec::new();
+                        if staged {
+                            args.push("--cached".into());
+                        } else if let Some(oid) = &before {
+                            args.push(oid.into());
+                        }
+                        args.push("--".into());
+                        self.patch_bytes(&root, args, None, cancel.clone())
+                    };
                     let first = read()?;
                     let mut a = parse_patch(&first, ParseLimits::default())?;
                     let untracked = extras(&a)?;
@@ -338,26 +355,30 @@ impl LocalGit {
                         }
                     };
                     drop(first);
-                    let after = base(cancel.clone());
+                    let after = base()?;
                     if before == after && stable {
+                        if combined {
+                            // Git reports a staged deletion followed by a recreation as two
+                            // unrelated paths. Never offer two review targets for one file.
+                            for added in &untracked {
+                                if a.files.iter().any(|f| {
+                                    f.kind == ChangeKind::Deleted && f.old_path == added.new_path
+                                }) {
+                                    return Err(format!("{} was staged for deletion and recreated. Review Staged and Working tree separately.", added.display_path()).into());
+                                }
+                            }
+                        }
                         a.files.extend(untracked);
                         let s = Snapshot::with_origin(
-                            format!(
-                                "{} · {} (double-captured)",
-                                root.display(),
-                                if staged {
-                                    "staged"
-                                } else {
-                                    "working tree + untracked"
-                                }
-                            ),
+                            if combined {
+                                format!("{label} · {}", root.display())
+                            } else {
+                                format!("{} · {label} (double-captured)", root.display())
+                            },
                             a,
                             None,
                             vec![],
-                            format!(
-                                "git:{root:?}:{}",
-                                if staged { "staged" } else { "worktree" }
-                            ),
+                            format!("git:{root:?}:{scope}"),
                         );
                         return Ok((s, before));
                     }
@@ -365,6 +386,36 @@ impl LocalGit {
                 Err(
                     "the local source changed during capture; the previous session was preserved"
                         .into(),
+                )
+            }
+        }
+    }
+    // Use the repository's own object format before its first commit. A failed
+    // rev-parse alone is not evidence of an unborn branch.
+    fn changes_base(&self, root: &Path, cancel: Cancellation) -> Result<String> {
+        match self.resolve(root, "HEAD", cancel.clone()) {
+            Ok(head) => Ok(head),
+            Err(error) => {
+                let status = self.run(
+                    root,
+                    ["status", "--porcelain=v2", "--branch", "-uno"]
+                        .into_iter()
+                        .map(Into::into)
+                        .collect(),
+                    cancel.clone(),
+                )?;
+                if !status.starts_with(b"# branch.oid (initial)\n") {
+                    return Err(error);
+                }
+                object_id(
+                    &self.run(
+                        root,
+                        ["hash-object", "-t", "tree", "--stdin"]
+                            .into_iter()
+                            .map(Into::into)
+                            .collect(),
+                        cancel,
+                    )?,
                 )
             }
         }
@@ -498,7 +549,7 @@ impl LocalGit {
         }
         let root = &repo.root;
         self.refuse_inside(root)?;
-        let on_disk = side == Side::Right && repo.capture == LocalCapture::WorkingTree;
+        let on_disk = side == Side::Right && repo.capture.reads_worktree();
         // An untracked file has no object; its digest at capture stands in for one.
         if on_disk && file.kind == ChangeKind::Added && file.new_oid.is_none() {
             let digest = file

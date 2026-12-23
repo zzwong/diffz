@@ -34,7 +34,7 @@ Paste a review URL into diffz or open a change from the terminal.
 ```sh
 diffz owner/repo#123       # GitHub
 diffz 'group/project!123'  # GitLab
-diffz --worktree .         # Local changes
+diffz --changes .          # All local changes
 diffz change.patch         # Patch file
 diffz --fixture F01        # Sample review
 ```

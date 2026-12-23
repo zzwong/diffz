@@ -243,6 +243,11 @@ impl Services {
                 .as_ref()
                 .ok_or("Git was not found")?
                 .snapshot(&root, LocalMode::Compare { base, head }, cancel)?,
+            OpenRequest::LocalChanges(root) => self
+                .git
+                .as_ref()
+                .ok_or("Git was not found")?
+                .snapshot(&root, LocalMode::Changes, cancel)?,
             OpenRequest::LocalIndex(root) => self
                 .git
                 .as_ref()
