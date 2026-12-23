@@ -288,6 +288,32 @@ fn approval_head_moved(cx: &mut TestAppContext, scenario: &str, posts: usize) {
 }
 
 #[gpui_kit::test]
+fn draft_navigation_preserves_the_review_and_does_not_prepare_a_send(cx: &mut TestAppContext) {
+    let (dir, app, visual) = setup(cx, true, false);
+    visual.update(|w, cx| {
+        draw(w, cx);
+        assert!(app.read(cx).review_dock(w).is_some());
+        w.click(("preview-draft", 0usize), cx);
+        draw(w, cx);
+        let a = app.read(cx);
+        let view = a.viewport.as_ref().unwrap().borrow();
+        let range = view.selection.as_ref().unwrap();
+        assert_eq!(
+            (range.start.line, range.end.line, range.start.side),
+            (1, 2, Side::Right)
+        );
+        assert!(a.panel == Panel::Preview && a.review_preview.is_none());
+    });
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        draw(w, cx);
+        assert!(app.read(cx).review_dock(w).is_none());
+        assert!(w.try_find("freeze").is_some());
+    });
+    assert!(!dir.path().join("posts").exists());
+}
+
+#[gpui_kit::test]
 fn skipped_only_preview_explains_each_draft_without_creating_an_operation(cx: &mut TestAppContext) {
     let (dir, app, visual) = setup(cx, true, false);
     visual.update(|w, cx| {

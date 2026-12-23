@@ -113,7 +113,10 @@ gpui_kit::assets::icon_assets!(
         Layers,
         Box,
         List,
-        SquareCheck
+        SquareCheck,
+        FolderGit,
+        FileDiff,
+        GitCommitHorizontal,
     ]
 );
 
@@ -192,6 +195,9 @@ mod tests {
             Box,
             List,
             SquareCheck,
+            FolderGit,
+            FileDiff,
+            GitCommitHorizontal,
             Square,
             Eye,
             EyeOff,

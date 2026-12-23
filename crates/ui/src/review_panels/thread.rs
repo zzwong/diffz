@@ -312,6 +312,7 @@ impl Workbench {
         if reading {
             frame = frame.track_scroll(&self.thread_scroll);
         }
+        let single_note = notes.len() == 1;
         for (ix, n) in notes.into_iter().enumerate() {
             let tone = match n.severity {
                 Severity::Error => NoticeTone::Danger,
@@ -319,6 +320,44 @@ impl Workbench {
                 Severity::Info => NoticeTone::Accent,
                 Severity::Note => NoticeTone::Neutral,
             };
+            // Keep short findings beside the draft without nesting a notice
+            // inside another frame. Longer explanations still get their full body.
+            if !reading && single_note && n.body.is_none() {
+                let color = match n.severity {
+                    Severity::Warning => crate::theme::Tone::Warn,
+                    Severity::Error => crate::theme::Tone::Danger,
+                    _ => crate::theme::Tone::Accent,
+                };
+                frame = frame.child(
+                    div()
+                        .id("line-note-0")
+                        .test_support()
+                        .aria_label(format!("{} · {}", n.title, n.source))
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_8)
+                        .ty(Ty::Control)
+                        .text_color(skin.tone_ink(color, skin.ground(on)))
+                        .child(
+                            gpui_kit::component::Icon::new(gpui_kit::assets::IconName::CircleAlert)
+                                .size(crate::design::ICON_SIZE_SMALL),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(n.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .ty(Ty::Caption)
+                                .text_color(skin.muted)
+                                .child(n.source.clone()),
+                        ),
+                );
+                continue;
+            }
             // Without a body the source is the text; the title does not repeat it.
             let title = format!("{} · {}", n.title, n.source);
             let (title, text) = match n.body.clone() {

@@ -78,6 +78,13 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- On wide windows, review drafts beside the diff. Select a draft to see its
+  lines before continuing to the separate confirmation step. Lenses share
+  the inspector, with a link back to the other end of a code move. Local
+  reviews offer **Done** and keep the summary on this device.
+- Home shows a preview when resuming the open review. **Open** groups local
+  sources below the address field. In Entire reviews, **Sessions** groups
+  checkpoints by commit and lists recorded sessions separately.
 - The Files sidebar groups the review title, scope, and progress. Select the
   title to read the full description or Trail intent. **Mark Reviewed** and
   **Review** stay in the toolbar when the sidebar is hidden. Use **Files**

@@ -113,8 +113,9 @@ switch views.
   changed crates to the path packages that refer to them. **Table** lists
   the changes. A path package can be a workspace member or a vendored crate.
 - **Moved code** pairs runs of at least three matching lines. The two
-  previews highlight the matching lines in context. Select a preview or
-  choose **Jump to Other End** to switch between the old and new locations.
+  previews highlight the matching lines in context. Select a preview,
+  choose **Jump to Other End**, or follow **Moved from** or **Moved to**
+  above the diff when the previews sit beside it.
 - **Noise** folds lockfiles, generated files and likely formatting changes.
   Generated markers (`@generated` and Go's `Code generated ... DO NOT EDIT.`
   header) are detected only near the top of a file, in a hunk that starts at
@@ -235,6 +236,10 @@ exists, diffz refuses the comparison because those rules can override committed
 attributes.
 
 ## Publishing reviews
+
+On a local comparison or patch, **Done** closes the review and keeps the
+summary on this device. On a hosted review, select a draft beside the diff
+to see its source lines on wide windows.
 
 Comments and review summaries stay local drafts in SQLite until you publish
 them. Publishing is off by default. Start diffz with `--allow-github-writes`

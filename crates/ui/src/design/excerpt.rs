@@ -1,5 +1,5 @@
 //! A bounded slice of the diff, not a second source reader.
-use super::{RADIUS_SM, Role, SPACE_2, SPACE_6, TypeStyle as _};
+use super::{RADIUS_SM, Role, SPACE_2, SPACE_4, SPACE_6, SPACE_8, TypeStyle as _};
 use crate::theme::{Ink, Skin, Tone};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
@@ -10,6 +10,7 @@ use diffz_core::{
     syntax::{self, Span},
 };
 use gpui_kit::IntoElement;
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::{Role as A11yRole, base::ElementExt as _, prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
@@ -497,6 +498,107 @@ fn line_colors(kind: RowKind, skin: Skin) -> (Hsla, &'static str, Hsla) {
 fn display_line(text: &str) -> DisplayText {
     let end = text.floor_char_boundary(text.len().min(MAX_BYTES));
     DisplayText::new(&text[..end], 4)
+}
+
+/// Show both sides together when a review needs the signed change around a line.
+pub(crate) fn patch_excerpt(
+    id: &'static str,
+    hunk: &diffz_core::patch::Hunk,
+    target: usize,
+    skin: Skin,
+) -> AnyElement {
+    let rows = &hunk.rows;
+    const WINDOW: usize = 4;
+    let first = target
+        .saturating_sub(2)
+        .min(rows.len().saturating_sub(WINDOW));
+    let last = (first + WINDOW).min(rows.len());
+    let mut block = div()
+        .id(id)
+        .test_support()
+        .v_flex()
+        .flex_shrink_0()
+        .rounded(RADIUS_SM)
+        .border_1()
+        .border_color(skin.border)
+        .overflow_hidden();
+    for index in first..last {
+        let line = rows.at(index);
+        let text = display_line(line.text()).text;
+        let fill = match line.kind {
+            RowKind::Added => skin.added,
+            RowKind::Removed => skin.removed,
+            RowKind::Context => skin.surface,
+        };
+        let ink = skin.ink(Ink::Text, fill);
+        let muted = skin.ink(Ink::Muted, fill);
+        let sign = match line.kind {
+            RowKind::Added => "+",
+            RowKind::Removed => "-",
+            RowKind::Context => " ",
+        };
+        let old = line.old_line().map(|n| n.to_string()).unwrap_or_default();
+        let new = line.new_line().map(|n| n.to_string()).unwrap_or_default();
+        let is_target = index == target;
+        let old_label = if old.is_empty() { "—" } else { old.as_str() };
+        let new_label = if new.is_empty() { "—" } else { new.as_str() };
+        let mut el = div()
+            .id(("patch-excerpt-row", index))
+            .test_support()
+            .aria_label(format!(
+                "Old {old_label} · New {new_label} · {sign} {}",
+                text
+            ))
+            .h_flex()
+            .items_start()
+            .gap(SPACE_4)
+            .px(SPACE_4)
+            .py(SPACE_2)
+            .bg(fill)
+            .when(is_target, |d| d.border_l_1().border_color(skin.accent));
+        el = el
+            .child(
+                div()
+                    .w(px(32.))
+                    .flex_shrink_0()
+                    .ty(Role::Body)
+                    .mono()
+                    .text_color(muted)
+                    .child(old),
+            )
+            .child(
+                div()
+                    .w(px(32.))
+                    .flex_shrink_0()
+                    .ty(Role::Body)
+                    .mono()
+                    .text_color(muted)
+                    .child(new),
+            )
+            .child(
+                div()
+                    .w(SPACE_8)
+                    .flex_shrink_0()
+                    .ty(Role::Body)
+                    .mono()
+                    .text_color(ink)
+                    .child(sign),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .ty(Role::Body)
+                    .mono()
+                    .text_color(ink)
+                    .child(text),
+            );
+        block = block.child(el);
+    }
+    block.into_any_element()
 }
 
 #[derive(IntoElement)]

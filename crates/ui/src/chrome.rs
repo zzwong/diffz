@@ -259,7 +259,11 @@ impl Workbench {
     }
 
     pub(crate) fn topbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let skin = self.skin();
+        let skin = if self.showing_home {
+            self.skin().reader_rail()
+        } else {
+            self.skin()
+        };
         let bar = Ground::Surface;
         if !self.showing_home && !self.scoped() {
             return self.reader_bar(window, cx);
@@ -279,6 +283,7 @@ impl Workbench {
             }))
             .bg(skin.surface)
             .border_color(skin.border)
+            .when(self.showing_home, |d| d.border_b_0())
             // gpui-component puts children into a flex_shrink_0 bar, so an in-flow row always
             // matches its content width. The absolute inner row uses the wrapper's definite
             // width, and the title can then truncate.
@@ -770,7 +775,11 @@ impl Workbench {
                 .child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_4).bg(skin.border))
                 .child(
                     button("preview", "Review", skin)
-                        .style(ButtonStyle::Primary)
+                        .style(if matches!(self.panel, Panel::Line | Panel::Preview) {
+                            ButtonStyle::Neutral
+                        } else {
+                            ButtonStyle::Primary
+                        })
                         .on(bar)
                         .tooltip(tip("Review summary and local drafts", Command::Preview))
                         .on_click(cx.listener(|a, _, w, c| a.command(Command::Preview, w, c))),
@@ -843,7 +852,11 @@ impl Workbench {
                 )
                 .into_any_element();
         }
-        let skin = self.skin();
+        let skin = if self.showing_home {
+            self.skin().reader_rail()
+        } else {
+            self.skin()
+        };
         let bar = Ground::Surface;
         let mut strip = div()
             .h_flex()
@@ -851,7 +864,7 @@ impl Workbench {
             .px(SPACE_8)
             .h(BAR_HEIGHT)
             .flex_shrink_0()
-            .border_t_1()
+            .when(!self.showing_home, |d| d.border_t_1())
             .border_color(skin.border)
             .bg(skin.surface)
             .ty(Ty::Caption)
@@ -883,6 +896,7 @@ impl Workbench {
         if !self.showing_home {
             let status = self.footer_status();
             let show = !status.is_empty()
+                && status != "Home synced."
                 && !status.starts_with("Snapshot loaded.")
                 && !self.progress_feedback();
             return div()

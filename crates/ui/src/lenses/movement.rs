@@ -656,6 +656,28 @@ diff --git a/src/destination.rs b/src/destination.rs
     }
 
     #[gpui_kit::test]
+    fn source_link_toggles_between_move_endpoints(cx: &mut TestAppContext) {
+        let (app, visual) = workbench(cx);
+        visual.simulate_resize(size(px(1400.), px(900.)));
+        visual.update(|w, cx| {
+            app.update(cx, |a, cx| {
+                install_moves(a, cx);
+                a.show_lenses(w, cx);
+                a.navigate_lens("moves", cx);
+            });
+            w.render_frame(cx);
+            for side in [Side::Left, Side::Right] {
+                w.click("move-source", cx);
+                w.render_frame(cx);
+                let view = app.read(cx).viewport.as_ref().unwrap().borrow();
+                let range = view.selection.as_ref().unwrap();
+                assert_eq!(range.start.side, side);
+                assert!(range.end.byte_column > 0);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
     fn movement_preview_stacks_narrow_and_sits_beside_when_wide_in_both_skins(
         cx: &mut TestAppContext,
     ) {

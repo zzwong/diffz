@@ -5,15 +5,15 @@ use crate::{
     app::{Panel, SourceMode, Workbench},
     commands::{COMMANDS, Command, SHEET, SheetGroup, SheetKeys, display_key},
     design::{
-        self, ButtonStyle, Modal, NoticeTone, Role as Ty, Segment, TypeStyle, button, empty, field,
-        icon_button, key_hints, list_row, modal, notice, section_heading, section_label, segmented,
+        self, ButtonStyle, Modal, NoticeTone, Role as Ty, TypeStyle, button, empty, field,
+        icon_button, key_hints, list_row, modal, notice, section_heading, section_label,
     },
     theme::{Ground, Ink, Skin},
 };
 use diffz_core::{palette::Mode, provider::OpenRequest};
 use gpui_kit::component::IconName;
 use gpui_kit::{prelude::*, *};
-use std::{path::PathBuf, rc::Rc};
+use std::path::PathBuf;
 
 mod review;
 
@@ -71,7 +71,11 @@ impl Workbench {
         self.open(request, false, cx);
     }
     pub fn panel_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let skin = self.skin();
+        let skin = if self.review_dock(window).is_some() {
+            self.skin().docked()
+        } else {
+            self.skin()
+        };
         let title = match self.panel {
             Panel::Markers => return self.marker_panel_view(window, cx),
             Panel::Scope => unreachable!("scope owns its picker"),
@@ -148,6 +152,16 @@ impl Workbench {
             .on_dismiss(move |window, cx| {
                 let _ = this.update(cx, |a, cx| a.command(Command::Cancel, window, cx));
             });
+        if let Some(width) = self.review_dock(window) {
+            frame = frame.docked(
+                width,
+                if self.files_visible {
+                    design::SPACE_8
+                } else {
+                    px(0.)
+                },
+            );
+        }
         if let Some(scroll) = shortcuts {
             frame = frame.track_scroll(&scroll);
         } else if self.panel == Panel::Open && self.source_choices.is_some() {
@@ -612,33 +626,37 @@ impl Workbench {
                 .map(|(mode, label, hint)| (mode, label.to_string(), hint.to_string())),
             )
             .collect();
-        let chosen = modes
-            .iter()
-            .position(|(mode, ..)| *mode == self.source_mode)
-            .unwrap_or(0);
-        let labels: Vec<Segment> = modes
-            .iter()
-            .map(|(_, label, _)| Segment::new(label.clone()))
-            .collect();
-        let modes = Rc::new(modes);
-        body.push(
-            segmented("open-mode", "Source", skin)
+        use gpui_kit::assets::IconName as Glyph;
+        let mut local = div().flex().flex_wrap().gap(design::SPACE_8);
+        let mut remote = div().flex().flex_wrap().gap(design::SPACE_4);
+        for (index, (mode, label, placeholder)) in modes.into_iter().enumerate() {
+            let tile = match mode {
+                SourceMode::Remote(_) => None,
+                SourceMode::Worktree => Some(Glyph::FolderGit),
+                SourceMode::Compare => Some(Glyph::GitBranch),
+                SourceMode::Staged => Some(Glyph::Layers),
+                SourceMode::Patch => Some(Glyph::FileDiff),
+            };
+            let choice = button(("open-mode", index), label, skin)
                 .on(ON)
-                .segments(labels)
-                .chosen(chosen)
-                .on_pick(act(cx, move |a, ix: usize, w, c| {
-                    let Some((mode, _, placeholder)) = modes.get(ix).cloned() else {
-                        return;
-                    };
+                .style(ButtonStyle::Quiet)
+                .selected(self.source_mode == mode)
+                .on_click(cx.listener(move |a, _, w, c| {
                     a.source_mode = mode.clone();
-                    a.chosen_mode = mode;
+                    a.chosen_mode = mode.clone();
                     a.detected = None;
-                    a.open_input
-                        .update(c, |input, c| input.set_placeholder(placeholder, w, c));
+                    a.open_input.update(c, |input, c| {
+                        input.set_placeholder(placeholder.clone(), w, c)
+                    });
                     a.open_input.read(c).focus_handle(c).focus(w, c);
-                }))
-                .into_any_element(),
-        );
+                    c.notify();
+                }));
+            if let Some(icon) = tile {
+                local = local.child(choice.style(ButtonStyle::Neutral).source_tile(icon));
+            } else {
+                remote = remote.child(choice);
+            }
+        }
         let (label, help) = match &self.source_mode {
             SourceMode::Remote(id) => providers
                 .iter()
@@ -671,6 +689,9 @@ impl Workbench {
                 .child(field("open-address", label, &self.open_input, skin).on(ON))
                 .into_any_element(),
         );
+        if !providers.is_empty() {
+            body.push(remote.into_any_element());
+        }
         body.push(match &self.detected {
             Some(found) => notice(
                 "open-detected",
@@ -721,6 +742,8 @@ impl Workbench {
             open.on_click(cx.listener(|a, _, _, cx| a.submit_open(cx)))
         };
         body.push(div().flex().justify_end().child(open).into_any_element());
+        body.push(section_label("local-sources", "On this computer", skin, ON).into_any_element());
+        body.push(local.into_any_element());
         body.push(section_label("open-samples", "Try a sample", skin, ON).into_any_element());
         let mut samples = div().flex().flex_wrap().gap(design::SPACE_8);
         for (id, label) in [
@@ -732,6 +755,7 @@ impl Workbench {
         ] {
             samples = samples.child(
                 button(format!("fixture-{id}"), label, skin)
+                    .style(ButtonStyle::Quiet)
                     .on(ON)
                     .on_click(cx.listener(move |a, _, w, c| {
                         a.diff_focus.focus(w, c);
@@ -898,6 +922,7 @@ fn sheet_split(groups: &[SheetGroup]) -> usize {
 /// file changes and edge scrolling remain in the main view.
 fn panel_status(status: &str) -> bool {
     !(status.is_empty()
+        || status == "Home synced."
         || status.starts_with("Snapshot loaded.")
         || status.starts_with("Start of file")
         || status.starts_with("End of file")
@@ -928,6 +953,7 @@ mod tests {
         ));
         assert!(!super::panel_status("Keep pulling for the next file"));
         assert!(!super::panel_status("File 3 of 42"));
+        assert!(!super::panel_status("Home synced."));
         assert!(super::panel_status("Could not save settings: disk full"));
     }
     #[test]

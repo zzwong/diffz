@@ -1007,6 +1007,9 @@ impl Workbench {
             self.lenses.workflow_target = None;
             self.lenses.schema_target = None;
         }
+        if !returning {
+            self.lenses.content_scroll.set_offset(Point::default());
+        }
         self.lenses.page = key;
         self.lenses.open = true;
         if matches!(key, "dependencies" | "workflow" | "schema") {
@@ -1113,6 +1116,14 @@ impl Workbench {
             }
         })
     }
+    /// Relationship diagrams need the wider canvas for their columns.
+    pub(crate) fn wide_lens(&self) -> bool {
+        matches!(
+            self.lenses.page,
+            "schema" | "workflow" | "dependencies" | "provenance"
+        )
+    }
+
     pub(crate) fn lens_navigation(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let skin = self.skin();
         let catalog = self.lens_catalog();
@@ -1130,10 +1141,14 @@ impl Workbench {
             )))
         {
             let mut el = list_row(format!("lens-nav-{key}"), label, skin)
-                .current(self.lenses.open && self.lenses.page == key)
-                .opens();
+                .current(self.lenses.open && self.lenses.page == key);
             if !detail.is_empty() {
-                el = el.detail(detail)
+                el = el.tooltip(detail.clone());
+            }
+            if detail.chars().count() > 24 {
+                el = el.detail(detail);
+            } else if !detail.is_empty() {
+                el = el.tail(detail)
             }
             out.push(
                 el.on_click(cx.listener(move |a, _, _, cx| a.navigate_lens(key, cx)))
@@ -1142,6 +1157,48 @@ impl Workbench {
         }
         out
     }
+    /// The source link follows the selected move, including moves within a file.
+    pub(crate) fn move_link(&self, width: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.lenses.page != "moves" {
+            return None;
+        }
+        let report = self.lens_reports.iter().find(|r| r.spec.id == "moves")?;
+        let Mark::Move(from, to, len) = report.marks.get(self.lenses.selected)? else {
+            return None;
+        };
+        let (here, there, label) = if self.lenses.reverse {
+            (from, to, "Moved to")
+        } else {
+            (to, from, "Moved from")
+        };
+        if self.selected_id()? != &here.file {
+            return None;
+        }
+        let file = self.active.as_ref()?.snapshot.file(&there.file)?;
+        let path = file.display_path();
+        let end = there.line.saturating_add(len.saturating_sub(1));
+        let label = format!("{label} {path}:{}–{end}", there.line);
+        let skin = self.skin();
+        Some(
+            div()
+                .h_flex()
+                .px(SPACE_8)
+                .bg(skin.surface)
+                .overflow_hidden()
+                .child(
+                    button("move-source", label.clone(), skin)
+                        .max_width((width - SPACE_8 * 2.).max(px(0.)))
+                        .on(Ground::Surface)
+                        .style(ButtonStyle::Quiet)
+                        .tooltip(label)
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.jump_other_move_end(cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub(crate) fn lens_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.selected_id()?.clone();
         let skin = self.skin();
@@ -1267,10 +1324,7 @@ impl Workbench {
                 })
             })
             .or_else(|| file.range_hunk(side, start, end).map(|i| &file.hunks[i]))?;
-        let rows: Vec<_> = hunk.rows.iter().collect();
-        if rows.is_empty() {
-            return None;
-        }
+        let rows = &hunk.rows;
         let target = rows
             .iter()
             .position(|r| match side {
@@ -1282,96 +1336,14 @@ impl Workbench {
                 }
             })
             .or_else(|| rows.iter().position(|r| r.number(side) == Some(start)))?;
-        let window = 4usize;
-        let first = target
-            .saturating_sub(2)
-            .min(rows.len().saturating_sub(window));
-        let last = (first + window).min(rows.len());
-        let mut block = div()
-            .id("permission-excerpt")
-            .test_support()
-            .v_flex()
-            .flex_shrink_0()
-            .rounded_md()
-            .border_1()
-            .border_color(skin.border)
-            .overflow_hidden();
-        for (offset, line) in rows[first..last].iter().enumerate() {
-            let fill = match line.kind {
-                diffz_core::patch::RowKind::Added => skin.added,
-                diffz_core::patch::RowKind::Removed => skin.removed,
-                diffz_core::patch::RowKind::Context => skin.surface,
-            };
-            let ink = skin.ink(Ink::Text, fill);
-            let muted = skin.ink(Ink::Muted, fill);
-            let sign = match line.kind {
-                diffz_core::patch::RowKind::Added => "+",
-                diffz_core::patch::RowKind::Removed => "-",
-                diffz_core::patch::RowKind::Context => " ",
-            };
-            let old = line.old_line().map(|n| n.to_string()).unwrap_or_default();
-            let new = line.new_line().map(|n| n.to_string()).unwrap_or_default();
-            let is_target = first + offset == target;
-            let old_label = if old.is_empty() { "—" } else { old.as_str() };
-            let new_label = if new.is_empty() { "—" } else { new.as_str() };
-            let mut el = div()
-                .id(("permission-excerpt-row", first + offset))
-                .test_support()
-                .aria_label(format!(
-                    "Old {old_label} · New {new_label} · {sign} {}",
-                    line.text()
-                ))
-                .h_flex()
-                .items_start()
-                .gap_1()
-                .px(SPACE_4)
-                .py(SPACE_2)
-                .bg(fill)
-                .when(is_target, |d| d.border_l_1().border_color(skin.accent));
-            el = el
-                .child(
-                    div()
-                        .w(px(32.))
-                        .flex_shrink_0()
-                        .ty(Ty::Body)
-                        .mono()
-                        .text_color(muted)
-                        .child(old),
-                )
-                .child(
-                    div()
-                        .w(px(32.))
-                        .flex_shrink_0()
-                        .ty(Ty::Body)
-                        .mono()
-                        .text_color(muted)
-                        .child(new),
-                )
-                .child(
-                    div()
-                        .w(SPACE_8)
-                        .flex_shrink_0()
-                        .ty(Ty::Body)
-                        .mono()
-                        .text_color(ink)
-                        .child(sign),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .ty(Ty::Body)
-                        .mono()
-                        .text_color(ink)
-                        .child(line.text().to_owned()),
-                );
-            block = block.child(el);
-        }
-        Some(block.into_any_element())
+        Some(crate::design::patch_excerpt(
+            "permission-excerpt",
+            hunk,
+            target,
+            skin,
+        ))
     }
+
     pub(crate) fn lens_body(
         &self,
         width: f32,
@@ -1815,6 +1787,12 @@ impl Workbench {
                             None => format!("{} · {state}", fact.resource),
                         };
                         let card = |id: &'static str, label: &'static str, value: &str, fill| {
+                            let level = ["none", "read", "write"].iter().position(|&s| s == value);
+                            let fill = if level.is_some() {
+                                skin.control(Ground::Surface)
+                            } else {
+                                fill
+                            };
                             div()
                                 .id(id)
                                 .test_support()
@@ -1838,6 +1816,24 @@ impl Workbench {
                                         .text_color(skin.ink(Ink::Text, fill))
                                         .child(value.to_owned()),
                                 )
+                                .when_some(level, |d, level| {
+                                    d.child(div().h_flex().gap(SPACE_4).children((0..2).map(
+                                        |index| {
+                                            let color = if index >= level {
+                                                skin.border
+                                            } else if level == 2 {
+                                                skin.warning
+                                            } else {
+                                                skin.accent
+                                            };
+                                            div()
+                                                .flex_1()
+                                                .h(SPACE_4)
+                                                .rounded(crate::design::RADIUS_SM)
+                                                .bg(color)
+                                        },
+                                    )))
+                                })
                         };
                         let heading_label = heading.clone();
                         let mut block = div()
@@ -2079,7 +2075,11 @@ impl Workbench {
                     content = content.child(detail);
                 }
             } else {
-                if rows.len() == 1 && (key == "moves" || (key == "api" && api_detail)) {
+                if rows.len() == 1
+                    && (key == "moves"
+                        || (key == "api" && api_detail)
+                        || (key == "permissions" && rows[0].access.is_some()))
+                {
                 } else if rows.len() > 16 {
                     let state = self
                         .lenses
@@ -2147,13 +2147,16 @@ impl Workbench {
         div()
             .v_flex()
             .debug_selector(|| "lens-body".into())
-            .h(px(320.))
-            .max_h(relative(0.55))
+            .when(compact || self.wide_lens(), |d| {
+                d.h(px(320.)).max_h(relative(0.55)).border_b_1()
+            })
+            .when(!compact && !self.wide_lens(), |d| {
+                d.flex_1().min_h_0().border_t_1()
+            })
             .p_3()
             .gap_2()
             .bg(skin.surface)
             .text_color(skin.text)
-            .border_b_1()
             .border_color(skin.border)
             .child(head)
             .child(content)

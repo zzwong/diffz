@@ -845,6 +845,29 @@ fn the_palette_opens_empty_every_time(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn local_review_keeps_its_summary_without_offering_to_send(cx: &mut TestAppContext) {
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(1344.), px(840.)));
+    visual.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.install(opened("a.rs", "new"), vec![], cx);
+            a.showing_home = false;
+            a.command(Command::Preview, w, cx);
+        });
+        w.render_frame(cx);
+    });
+    visual.simulate_keystrokes("a b c");
+    visual.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("freeze").is_none());
+        w.click("local-review-done", cx);
+        let a = app.read(cx);
+        assert!(a.panel == Panel::None);
+        assert_eq!(a.active.as_ref().unwrap().view.review_summary, "abc");
+    });
+}
+
+#[gpui_kit::test]
 fn tab_leaves_the_review_summary_instead_of_indenting_it(cx: &mut TestAppContext) {
     let (app, cx) = rooted_workbench(cx);
     cx.update(|window, cx| {

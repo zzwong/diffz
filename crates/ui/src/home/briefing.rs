@@ -70,13 +70,12 @@ impl Workbench {
     pub(crate) fn home_briefing(
         &self,
         overlay: bool,
-        _window: &Window,
+        rows: &[(Option<&'static str>, HomeRow)],
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.skin();
         let ground = Ground::Surface;
         let fill = skin.ground(ground);
-        let rows = self.home_rows(cx);
         let selected_ix = clamp_selection(self.home.selected, rows.len());
         let selected_row = rows.get(selected_ix).map(|(_, r)| r);
         let now = now_unix_secs();

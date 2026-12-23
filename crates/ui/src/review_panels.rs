@@ -228,6 +228,16 @@ impl Workbench {
         Some(menu.into_any_element())
     }
 
+    pub(crate) fn inspector_width(&self, window: &Window) -> Pixels {
+        // The outer edge belongs to the inspector allocation. Keep the
+        // splitter and the source lane at their measured coordinates.
+        if self.floating_inspector(window) {
+            px(self.overview_width)
+        } else {
+            px(self.overview_width) - SPACE_8 - px(1.)
+        }
+    }
+
     pub(crate) fn inspector(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let shown = self.shown_kind();
@@ -255,6 +265,10 @@ impl Workbench {
         } else {
             (Vec::new(), None)
         };
+        let docked_lens = shown == ContextKind::Lenses
+            && self.lenses.open
+            && !self.wide_lens()
+            && !self.inline_lenses(window);
         // Opposite scroll inputs can restore the painted offset before the
         // next frame. Cancel the press on input, not just on a layout change.
         let interrupt_posters = move |app: &Self| {
@@ -318,9 +332,10 @@ impl Workbench {
                     .id(format!("overview-scroll-{}", shown.id()))
                     .flex()
                     .flex_col()
-                    .gap(SPACE_8)
-                    .p(SPACE_12)
-                    .flex_1()
+                    .when(shown != ContextKind::Lenses, |d| d.gap(SPACE_8).p(SPACE_12))
+                    .when(shown == ContextKind::Lenses, |d| d.p(SPACE_8))
+                    .when(docked_lens, |d| d.max_h(relative(0.48)))
+                    .when(!docked_lens, |d| d.flex_1())
                     .min_h_0()
                     .overflow_y_scroll()
                     .test_support()
@@ -330,8 +345,11 @@ impl Workbench {
                     })
                     .children(content),
             )
+            .when(docked_lens, |d| {
+                d.child(self.lens_body(self.inspector_width(window).into(), false, cx))
+            })
             .children(self.context_menu(shown, cx))
-            .w(px(self.overview_width))
+            .w(self.inspector_width(window))
             .flex_shrink_0()
             .into_any_element()
     }

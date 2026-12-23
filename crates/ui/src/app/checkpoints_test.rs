@@ -261,6 +261,14 @@ fn row(id: &str, agent: &str, files: &[&str], sessions: Option<u32>) -> Checkpoi
 
 fn available(rows: Vec<CheckpointRow>) -> CheckpointReport {
     CheckpointReport {
+        commits: if rows.is_empty() {
+            vec![]
+        } else {
+            vec![diffz_core::review_details::CheckpointCommit {
+                sha: "b".repeat(40),
+                subject: Some("Add reporting".into()),
+            }]
+        },
         status: CheckpointStatus::Available {
             capped_at: None,
             commits_capped_at: None,
@@ -314,6 +322,35 @@ fn visible_paths(app: &Workbench) -> Vec<String> {
         .iter()
         .filter_map(|id| snapshot.file(id).map(|f| f.display_path()))
         .collect()
+}
+
+#[gpui_kit::test]
+fn timeline_keeps_commits_without_checkpoints_and_reveals_matching_paths(cx: &mut TestAppContext) {
+    let mut report = available(vec![row("cp_one", "Codex", &["a.rs", "b.rs"], Some(1))]);
+    report.commits.insert(
+        0,
+        diffz_core::review_details::CheckpointCommit {
+            sha: "a".repeat(40),
+            subject: Some("Prepare release".into()),
+        },
+    );
+    let services = Arc::new(TestServices::new([Reply::Report(report)]));
+    let (app, visual) = workbench_with(cx, services);
+    open_sessions(&app, visual, review(&[("a.rs", "1"), ("b.rs", "2")]), true);
+    visual.update(|w, cx| {
+        let commit = w.find(("checkpoint-commit", 0usize));
+        assert_eq!(commit.label(), Some("Prepare release"));
+        assert_eq!(commit.description(), Some("No listed checkpoint"));
+        w.click(("checkpoint", 0usize), cx);
+        settle(w, cx);
+        w.click("checkpoint-file-0-1", cx);
+        settle(w, cx);
+        let active = app.read(cx).active.as_ref().unwrap();
+        assert_eq!(
+            active.view.selected_file.as_ref(),
+            Some(&active.snapshot.patch.files[1].id)
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -482,6 +519,10 @@ fn typing_a_filter_while_a_session_filter_is_active_does_not_jump_the_file(
 #[gpui_kit::test]
 fn capped_results_are_labelled(cx: &mut TestAppContext) {
     let report = CheckpointReport {
+        commits: vec![diffz_core::review_details::CheckpointCommit {
+            sha: "b".repeat(40),
+            subject: None,
+        }],
         status: CheckpointStatus::Available {
             capped_at: Some(50),
             commits_capped_at: None,

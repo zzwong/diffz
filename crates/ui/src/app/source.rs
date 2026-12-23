@@ -1275,9 +1275,15 @@ impl Workbench {
         {
             self.select_file(first, cx);
         }
-        self.status = match &self.checkpoints.session_filter {
-            Some(id) => format!("Showing files touched by checkpoint {id}."),
-            None => "Checkpoint filter cleared.".into(),
+        // The pinned tree already identifies the filter and has a Clear action.
+        // A second status row would move the reader each time the filter changes.
+        self.status = if self.files_visible {
+            String::new()
+        } else {
+            match &self.checkpoints.session_filter {
+                Some(id) => format!("Showing files touched by checkpoint {id}."),
+                None => "Checkpoint filter cleared.".into(),
+            }
         };
         cx.notify();
     }

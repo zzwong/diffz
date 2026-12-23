@@ -20,6 +20,20 @@ fn find_count(query_empty: bool, shown: usize, hits: usize) -> Option<String> {
     }
 }
 
+impl Workbench {
+    /// The dock's own backdrop only covers the body. Dismiss the review
+    /// before a press can reach a toolbar or footer control underneath.
+    pub(crate) fn review_backdrop(&self, cx: &mut Context<Self>) -> Div {
+        div().absolute().inset_0().occlude().on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|a, _, w, c| {
+                a.command(Command::Cancel, w, c);
+                c.stop_propagation();
+            }),
+        )
+    }
+}
+
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
@@ -74,6 +88,7 @@ impl Render for Workbench {
         }
         let skin = self.skin();
         // A floating inspector covers the image cards but starts below the toolbar.
+        let review_dock = self.review_dock(window);
         let inline_lenses = self.inline_lenses(window);
         let reader = !self.showing_home && !scoped;
         let titlebar = self.topbar(window, cx);
@@ -82,17 +97,7 @@ impl Render for Workbench {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .when(reader, |d| d.bg(skin.base))
-            .when(reader && !self.inspector_visible, |d| {
-                d.rounded_b(crate::design::RADIUS_LG)
-                    .overflow_hidden()
-                    .border_x_1()
-                    .border_b_1()
-                    .border_color(skin.border)
-                    .when(!self.files_visible, |d| d.ml(SPACE_8))
-                    .mr(SPACE_8)
-                    .when(self.files_visible, |d| d.mb(SPACE_8))
-            });
+            .when(reader, |d| d.bg(skin.base).overflow_hidden());
         if scoped {
             source = source.child(self.toolbar(f32::from(self.diff_pane_width(window)), cx).0);
         }
@@ -206,6 +211,7 @@ impl Render for Workbench {
             width - px(self.overview_width)
         };
         let show_inspector = !scoped
+            && review_dock.is_none()
             && self.inspector_visible
             && (self.panel != Panel::Line
                 || self.thread_root.is_some()
@@ -225,18 +231,26 @@ impl Render for Workbench {
         let exploring = show_inspector
             && self.shown_kind() == crate::review_panels::ContextKind::Lenses
             && self.lenses.open;
-        if exploring {
-            let toolbar_width = f32::from(self.diff_pane_width(window))
-                + if inspector_floats && !inline_lenses {
-                    self.overview_width
-                } else {
-                    0.
-                };
-            source = source.child(self.lens_body(toolbar_width, inspector_floats, cx));
+        if exploring && (inline_lenses || self.wide_lens()) {
+            source = source.child(self.lens_body(
+                f32::from(self.diff_pane_width(window)),
+                inline_lenses,
+                cx,
+            ));
+        } else if exploring {
+            if let Some(link) = self.move_link(self.diff_pane_width(window), cx) {
+                source = source.child(link);
+            }
         } else if !scoped && let Some(bar) = self.lens_bar(cx) {
             source = source.child(bar);
         }
-        let alternate = if scoped || exploring {
+        // A linked line has an exact position only in the source view.
+        let reviewing_lines = review_dock.is_some()
+            && self
+                .viewport
+                .as_ref()
+                .is_some_and(|v| v.borrow().selection.is_some());
+        let alternate = if scoped || exploring || reviewing_lines {
             None
         } else if self.rich_active() {
             Some(self.rich_view(cx))
@@ -284,10 +298,33 @@ impl Render for Workbench {
             if self.files_visible {
                 body = body.child(self.files(window, cx));
             }
-            body = body.child(source);
+            let mut workspace = div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .relative()
+                .h_flex()
+                .items_stretch()
+                .when(!inspector_floats, |d| {
+                    d.rounded_b(crate::design::RADIUS_LG)
+                        .overflow_hidden()
+                        .when(!show_inspector, |d| {
+                            d.border_l_1().when(!self.files_visible, |d| d.ml(SPACE_8))
+                        })
+                        .border_r_1()
+                        .border_b_1()
+                        .border_color(skin.border)
+                        .mr(SPACE_8)
+                        .when(self.files_visible, |d| d.mb(SPACE_8))
+                })
+                .child(source);
             if show_inspector && !overlay_inspector {
-                body = body.child(self.inspector(window, cx));
+                workspace = workspace.child(self.inspector(window, cx));
             }
+            if let Some(width) = review_dock {
+                workspace = workspace.child(div().flex_shrink_0().w(width));
+            }
+            body = body.child(workspace);
             if self.files_visible {
                 body = body.child(self.panel_divider(true, cx));
             }
@@ -363,6 +400,9 @@ impl Render for Workbench {
                 );
             }
         }
+        if review_dock.is_some() {
+            body = body.child(self.panel_view(window, cx));
+        }
         // Keep the current editor, selection and focus live until installation.
         // This card has no review commands and cannot take a click meant for a row.
         if !covered
@@ -414,7 +454,15 @@ impl Render for Workbench {
                 .size(px(1.)),
             );
         }
-        let footer = self.footer(window, cx);
+        let mut footer = self.footer(window, cx);
+        if review_dock.is_some() && !self.files_visible {
+            footer = div()
+                .relative()
+                .flex_shrink_0()
+                .child(footer)
+                .child(self.review_backdrop(cx))
+                .into_any_element();
+        }
         let mut root = div()
             .id("workbench")
             .capture_any_mouse_down(cx.listener(|a, _, _, cx| {
@@ -620,7 +668,7 @@ impl Render for Workbench {
             root = root.child(self.line_panel(&target.pane, &target.row, width, window, cx));
         } else if self.panel == Panel::Scope {
             root = root.child(self.scope_panel(window, cx));
-        } else if self.panel != Panel::None {
+        } else if self.panel != Panel::None && review_dock.is_none() {
             root = root.child(self.panel_view(window, cx));
         }
         if let Some(viewer) = self.image_viewer(window, cx) {

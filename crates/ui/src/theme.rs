@@ -93,6 +93,14 @@ impl Skin {
         self
     }
 
+    /// A docked sheet shares its neighbour's surface, including the
+    /// colour used to solve control and text contrast.
+    pub(crate) fn docked(mut self) -> Self {
+        self.raised = self.surface;
+        self.spec.raised = self.spec.surface;
+        self
+    }
+
     fn ground_rgb(self, ground: Ground) -> Rgb {
         match ground {
             Ground::Base => self.spec.base,
