@@ -47,22 +47,10 @@ For hosted reviews, sign in with [`gh`, `glab`, or `entire`](docs/install.md#ext
 ## Review walkthroughs
 
 <p align="center">
-  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed"><picture>
-    <source media="(max-width: 639px)" srcset="docs/readme/reader.svg" width="404">
-    <img src="docs/readme/reader.svg" width="49%" alt="Read inline replies about an upload that failed with a 403.">
-  </picture></a>
-  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint"><picture>
-    <source media="(max-width: 639px)" srcset="docs/readme/entire.svg" width="404">
-    <img src="docs/readme/entire.svg" width="49%" alt="Filter by Entire checkpoint to see the two files Codex changed.">
-  </picture></a>
-  <a href="docs/walkthroughs.md#follow-moved-code-between-files"><picture>
-    <source media="(max-width: 639px)" srcset="docs/readme/moved-code.svg" width="404">
-    <img src="docs/readme/moved-code.svg" width="49%" alt="Follow code between files from plan.rs to release.rs.">
-  </picture></a>
-  <a href="docs/walkthroughs.md#review-workflow-permissions"><picture>
-    <source media="(max-width: 639px)" srcset="docs/readme/lenses.svg" width="404">
-    <img src="docs/readme/lenses.svg" width="49%" alt="Check workflow permissions as access changes from read to write.">
-  </picture></a>
+  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed"><picture><source media="(max-width: 639px)" srcset="docs/readme/reader.svg" width="404"><img src="docs/readme/reader.svg" width="49%" alt="Read inline replies about an upload that failed with a 403."></picture></a>
+  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint"><picture><source media="(max-width: 639px)" srcset="docs/readme/entire.svg" width="404"><img src="docs/readme/entire.svg" width="49%" alt="Filter by Entire checkpoint to see the two files Codex changed."></picture></a>
+  <a href="docs/walkthroughs.md#follow-moved-code-between-files"><picture><source media="(max-width: 639px)" srcset="docs/readme/moved-code.svg" width="404"><img src="docs/readme/moved-code.svg" width="49%" alt="Follow code between files from plan.rs to release.rs."></picture></a>
+  <a href="docs/walkthroughs.md#review-workflow-permissions"><picture><source media="(max-width: 639px)" srcset="docs/readme/lenses.svg" width="404"><img src="docs/readme/lenses.svg" width="49%" alt="Check workflow permissions as access changes from read to write."></picture></a>
 </p>
 
 ---

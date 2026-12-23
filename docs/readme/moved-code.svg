@@ -4,7 +4,7 @@
     <clipPath id="window"><rect x="6" y="6" width="392" height="285" rx="12"/></clipPath>
     <filter id="depth" color-interpolation-filters="sRGB" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dy="2" dx="0" stdDeviation="2" flood-color="#090e18" flood-opacity="0.24"/></filter>
   </defs>
-  <rect x="6" y="6" width="392" height="285" rx="12" fill="#1b2029" filter="url(#depth)"/>
+  <rect x="6" y="6" width="392" height="285" rx="12" fill="#1a1f29" filter="url(#depth)"/>
   <g clip-path="url(#window)">
     <g transform="translate(6, 6)">
     <rect x="0" y="0" width="392" height="41" fill="#121821"/>
