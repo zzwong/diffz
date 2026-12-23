@@ -245,11 +245,7 @@ impl Render for Workbench {
             source = source.child(bar);
         }
         // A linked line has an exact position only in the source view.
-        let reviewing_lines = review_dock.is_some()
-            && self
-                .viewport
-                .as_ref()
-                .is_some_and(|v| v.borrow().selection.is_some());
+        let reviewing_lines = review_dock.is_some() && self.review_revealed_lines;
         let alternate = if scoped || exploring || reviewing_lines {
             None
         } else if self.rich_active() {

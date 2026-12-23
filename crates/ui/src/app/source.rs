@@ -699,6 +699,7 @@ impl Workbench {
         if self.panel == Panel::Themes || panel == Panel::Themes {
             self.panel_focus = self.panel_focus.clone().tab_stop(panel == Panel::Themes);
         }
+        self.review_revealed_lines = false;
         self.panel = panel;
     }
     pub(crate) fn reveal_source_choice(&self) {

@@ -239,7 +239,8 @@ attributes.
 
 On a local comparison or patch, **Done** closes the review and keeps the
 summary on this device. On a hosted review, select a draft beside the diff
-to see its source lines on wide windows.
+to see its source lines on wide windows. Choose **Back to drafts** from the
+confirmation to return to the diff without sending anything.
 
 Comments and review summaries stay local drafts in SQLite until you publish
 them. Publishing is off by default. Start diffz with `--allow-github-writes`

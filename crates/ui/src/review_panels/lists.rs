@@ -433,6 +433,12 @@ impl Workbench {
                     capped_at,
                     commits_capped_at,
                 } => {
+                    out.push(
+                        section_heading("checkpoint-heading", "Checkpoints", skin)
+                            .count(report.rows.len().to_string())
+                            .first()
+                            .into_any_element(),
+                    );
                     let capped = capped_at.is_some() || commits_capped_at.is_some();
                     if capped && let Some(line) = report.status_line() {
                         out.push(
@@ -451,7 +457,7 @@ impl Workbench {
                                 .into_any_element(),
                         );
                     }
-                    if !report.commits.is_empty() {
+                    if !report.rows.is_empty() {
                         out.extend(self.checkpoint_timeline(active, report, cx));
                     }
                 }
@@ -468,12 +474,7 @@ impl Workbench {
     ) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
-        let mut out = vec![
-            section_heading("checkpoint-heading", "Checkpoints", skin)
-                .count(report.rows.len().to_string())
-                .first()
-                .into_any_element(),
-        ];
+        let mut out = vec![];
         let paths: Vec<String> = active
             .snapshot
             .patch

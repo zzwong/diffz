@@ -261,14 +261,10 @@ fn row(id: &str, agent: &str, files: &[&str], sessions: Option<u32>) -> Checkpoi
 
 fn available(rows: Vec<CheckpointRow>) -> CheckpointReport {
     CheckpointReport {
-        commits: if rows.is_empty() {
-            vec![]
-        } else {
-            vec![diffz_core::review_details::CheckpointCommit {
-                sha: "b".repeat(40),
-                subject: Some("Add reporting".into()),
-            }]
-        },
+        commits: vec![diffz_core::review_details::CheckpointCommit {
+            sha: "b".repeat(40),
+            subject: Some("Add reporting".into()),
+        }],
         status: CheckpointStatus::Available {
             capped_at: None,
             commits_capped_at: None,
@@ -574,6 +570,7 @@ fn an_empty_available_list_has_the_non_exhaustive_sentence(cx: &mut TestAppConte
             )
         );
         assert!(window.try_find(("checkpoint", 0usize)).is_none());
+        assert!(window.try_find(("checkpoint-commit", 0usize)).is_none());
     });
 }
 

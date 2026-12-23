@@ -131,6 +131,7 @@ impl Workbench {
             byte_column: 0,
         };
         let last = draft.line;
+        self.review_revealed_lines = point.line > 0;
         self.select_file(point.file.clone(), cx);
         if point.line > 0
             && let Some(view) = self.viewport.as_ref()
@@ -318,16 +319,19 @@ impl Workbench {
             );
         }
         let prepared = matches!(self.review_preview, Some(ReviewPreview::Ready(_)));
+        let back = self.review_preview.is_some() && self.review_dock_space(window).is_some();
         let mut prepare = button(
-            "freeze",
-            if docked {
+            if back { "back-to-drafts" } else { "freeze" },
+            if back {
+                "Back to drafts"
+            } else if docked {
                 "Continue…"
             } else {
                 "Continue to Review"
             },
             skin,
         )
-        .style(if prepared {
+        .style(if prepared || back {
             ButtonStyle::Neutral
         } else {
             ButtonStyle::Primary
@@ -336,6 +340,13 @@ impl Workbench {
         .reason_beside();
         prepare = if self.busy {
             prepare.disabled("Working…")
+        } else if back {
+            prepare.on_click(cx.listener(|a, _, w, c| {
+                a.review_preview = None;
+                a.status.clear();
+                a.summary_input.read(c).focus_handle(c).focus(w, c);
+                c.notify();
+            }))
         } else {
             prepare.on_click(cx.listener(|a, _, _, c| a.prepare(c)))
         };

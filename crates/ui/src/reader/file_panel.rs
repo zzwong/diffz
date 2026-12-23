@@ -36,6 +36,13 @@ impl Workbench {
     /// Use the same space as the inspector while writing. The prepared
     /// review still gets the full sheet for its provider-specific disclosures.
     pub(crate) fn review_dock(&self, window: &Window) -> Option<Pixels> {
+        if self.review_preview.is_some() {
+            return None;
+        }
+        self.review_dock_space(window)
+    }
+
+    pub(crate) fn review_dock_space(&self, window: &Window) -> Option<Pixels> {
         let width = f32::from(window.viewport_size().width);
         let files = if self.files_visible {
             self.files_width
@@ -44,7 +51,6 @@ impl Workbench {
         };
         let dock = self.overview_width.clamp(380., 480.);
         (self.panel == Panel::Preview
-            && self.review_preview.is_none()
             && !self.showing_home
             && !self.scoped()
             && width >= DOCK_WIDTH

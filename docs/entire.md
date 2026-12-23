@@ -202,7 +202,8 @@ read from Entire. You must confirm the preview in the window to publish.
 On wide windows, select a local draft in **Review preview** to see its
 source beside the summary. Choose **Continue…** (**Continue to Review** in
 narrow windows). Check the account, repository, revision and text before
-confirming. File comments require a file at the reviewed head.
+confirming. In a wide window, **Back to drafts** returns to the diff without
+sending anything. File comments require a file at the reviewed head.
 Lines and ranges must be on the new side of one hunk. The preview lists drafts
 that stay local and explains why. If all drafts stay local, add a summary or
 a finding on the reviewed head before you can confirm.

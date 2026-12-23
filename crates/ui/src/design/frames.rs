@@ -1124,7 +1124,7 @@ impl RenderOnce for Overlay {
                 .size_full()
                 .absolute()
                 .inset_0()
-                .occlude()
+                .block_mouse_except_scroll()
                 .flex()
                 .justify_end()
                 .pr(SPACE_8)

@@ -41,6 +41,7 @@ impl Workbench {
     pub(super) fn reader_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let pinned = self.files_visible;
+        let framed = !self.floating_inspector(window);
         let inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             80.
         } else {
@@ -143,7 +144,7 @@ impl Workbench {
                         .when(pinned, |d| d.child(actions))
                         .when(!pinned, |d| d.pl(SPACE_8))
                         .pr(SPACE_8)
-                        .pt(SPACE_8)
+                        .when(framed, |d| d.pt(SPACE_8))
                         .child(toolbar)
                         .when(self.review_dock(window).is_some(), |d| {
                             d.child(self.review_backdrop(cx))
@@ -163,11 +164,14 @@ impl Workbench {
                     .left(if pinned { px(self.files_width) } else { px(0.) })
                     .bg(skin.surface)
                     .border_color(skin.border)
-                    .mt(SPACE_8)
-                    .mr(SPACE_8)
-                    .when(!pinned, |d| d.ml(SPACE_8))
-                    .rounded_t(RADIUS_LG)
-                    .border_1(),
+                    .when(framed, |d| {
+                        d.mt(SPACE_8)
+                            .mr(SPACE_8)
+                            .when(!pinned, |d| d.ml(SPACE_8))
+                            .rounded_t(RADIUS_LG)
+                            .border_1()
+                    })
+                    .when(!framed, |d| d.border_b_1()),
             )
             .child(titlebar)
             .into_any_element()

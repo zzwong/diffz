@@ -459,7 +459,14 @@ impl Workbench {
         cx.notify();
     }
 
+    fn offer_briefing(&self, empty: bool) -> bool {
+        self.home.nav != HomeNav::Inbox || !state::needs_github_signin(&self.home.health) || !empty
+    }
+
     pub(crate) fn toggle_home_briefing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.offer_briefing(self.home_rows(cx).is_empty()) {
+            return;
+        }
         if f32::from(window.viewport_size().width) < 1100.0 {
             self.home.briefing_overlay_open = !self.home.briefing_overlay_open;
             if self.home.briefing_overlay_open {
@@ -532,9 +539,7 @@ impl Workbench {
             f32::from(window.viewport_size().width),
         );
         let rows = self.home_rows(cx);
-        let offer_briefing = self.home.nav != HomeNav::Inbox
-            || !state::needs_github_signin(&self.home.health)
-            || !rows.is_empty();
+        let offer_briefing = self.offer_briefing(rows.is_empty());
         let show_brief = show_brief && offer_briefing;
         let skin = self.skin();
         let mut row = div()
