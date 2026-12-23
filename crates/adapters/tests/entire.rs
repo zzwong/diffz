@@ -287,7 +287,7 @@ fn captured_entire_responses_replay_through_the_reader() {
     let findings = reader.findings(target, cancel.clone()).unwrap();
     let discussions = reader.discussions(target, cancel.clone()).unwrap();
     assert_eq!(findings.event_cursors, ["8"]);
-    assert_eq!(discussions.event_cursors, ["0"]);
+    assert_eq!(discussions.event_cursors, ["0", "0"]);
     assert_eq!(conversation(&findings, &discussions).len(), 1);
     let finding = &findings.items[0];
     assert_eq!(finding.location.file_path.as_deref(), Some("notes.rs"));
@@ -1561,6 +1561,75 @@ fn service_auto_opens_complete_single_change_and_rejects_stale_selection() {
 
 #[test]
 #[cfg(unix)]
+fn project_threads_use_their_own_region_cursor_and_identity() {
+    use diffz_core::discussion::{ConversationKind, DiscussionScope, conversation};
+    let (dir, reader) = fixture("trail-threads");
+    let target = capture(&reader, CHANGE).unwrap().remote.unwrap();
+    let cancel = Cancellation::default();
+    let list = reader.discussions(&target, cancel.clone()).unwrap();
+    assert_eq!(list.event_cursors, ["5", "6", "7", "8"]);
+    assert_eq!(list.items.len(), 4);
+    assert!(!list.has_more);
+    let findings = reader.findings(&target, cancel.clone()).unwrap();
+    let rows = conversation(&findings, &list);
+    let row = rows
+        .iter()
+        .find(|r| r.discussion_id.as_deref() == Some("standalone"))
+        .unwrap();
+    assert_eq!(row.kind, ConversationKind::Discussion);
+    assert_eq!(row.author, "Alice");
+    assert_eq!(
+        Some(&row.discussion_owner),
+        target.entire.as_ref().unwrap().project_trail_id.as_ref()
+    );
+    let detail = reader
+        .scoped_discussion(
+            &target,
+            DiscussionScope::Trail,
+            "standalone",
+            cancel.clone(),
+        )
+        .unwrap();
+    assert_eq!(detail.messages[0].body, "Retry timeouts?");
+    assert_eq!(detail.event_cursor, "9");
+    for scenario in [
+        "trail-threads-cross",
+        "trail-threads-loop",
+        "moving-parent",
+        "wrong-parent-id",
+    ] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        assert!(
+            reader.discussions(&target, cancel.clone()).is_err(),
+            "{scenario}"
+        );
+    }
+    std::fs::write(dir.path().join("scenario"), "trail-threads-cross").unwrap();
+    assert!(
+        reader
+            .scoped_discussion(
+                &target,
+                DiscussionScope::Trail,
+                "standalone",
+                cancel.clone()
+            )
+            .is_err()
+    );
+    for scenario in ["repo-only", "trail-threads-denied"] {
+        std::fs::write(dir.path().join("scenario"), scenario).unwrap();
+        assert_eq!(
+            reader
+                .discussions(&target, cancel.clone())
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn discussion_lists_preserve_identity_pagination_and_unanchored_finding_context() {
     let (dir, reader) = fixture("normal");
     let snapshot = capture(&reader, CHANGE).unwrap();
@@ -1568,7 +1637,7 @@ fn discussion_lists_preserve_identity_pagination_and_unanchored_finding_context(
     let list = reader.discussions(target, Cancellation::default()).unwrap();
     assert!(!list.has_more);
     assert_eq!(list.items.len(), 2);
-    assert_eq!(list.event_cursors, ["5", "6"]);
+    assert_eq!(list.event_cursors, ["5", "6", "0"]);
     assert_eq!(list.items[0].id, "discussion_1");
     assert_eq!(list.items[0].etag.as_deref(), Some("summary-etag"));
     assert_eq!(list.items[0].last_message_author.as_deref(), Some("agent"));

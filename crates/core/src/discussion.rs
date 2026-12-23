@@ -73,6 +73,7 @@ pub struct DiscussionDetail {
     pub discussion: DiscussionSummary,
     #[serde(deserialize_with = "nullable")]
     pub messages: Vec<DiscussionMessage>,
+    #[serde(alias = "eventCursor")]
     pub event_cursor: String,
 }
 /// One Entire finding from a Change's review comments list. Its location is in
@@ -191,6 +192,13 @@ pub enum FindingFilter {
     OpenCurrent,
     All,
 }
+/// A Trail and its repository Change have separate discussion endpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscussionScope {
+    Change,
+    Trail,
+}
+
 /// One finding or discussion as the Comments tab lists it. A finding and its
 /// reply thread form one row.
 #[derive(Debug, Clone)]
@@ -207,6 +215,7 @@ pub struct ConversationRow {
     /// The thread that selecting the row loads.
     pub discussion_id: Option<String>,
     /// Resolution can change without a new message or a change to the finding.
+    pub discussion_owner: String,
     pub discussion_updated_at: Option<String>,
     /// Resolution of the discussion itself, never the finding's workflow status.
     pub resolved: bool,
@@ -310,6 +319,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
                 .filter(|at| *at > f.updated_at)
                 .unwrap_or_else(|| f.updated_at.clone()),
             discussion_id,
+            discussion_owner: f.trail_id.clone(),
             discussion_updated_at: thread.map(|d| d.updated_at.clone()),
             resolved: thread.is_some_and(|d| d.resolved),
             finding: Some(f.clone()),
@@ -321,16 +331,17 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
         .iter()
         .filter(|d| !joined.contains(d.id.as_str()))
     {
-        let author = d
+        // Trail summaries can put an opaque account ID in created_by.
+        let login = d
             .created_by
-            .clone()
-            .filter(|a| !a.trim().is_empty())
-            .unwrap_or_else(|| identity_name(&d.created_by_identity, None));
+            .as_deref()
+            .filter(|name| Some(*name) != d.created_by_identity["account_id"].as_str());
+        let author = identity_name(&d.created_by_identity, login);
         rows.push(ConversationRow {
             // A finding thread whose finding is not in the list keeps the finding kind.
             kind: match d.kind.as_str() {
-                "general" => ConversationKind::Discussion,
-                "review_comment" => ConversationKind::Finding,
+                "general" | "discussion" => ConversationKind::Discussion,
+                "review_comment" | "code_review" => ConversationKind::Finding,
                 _ => ConversationKind::Unknown,
             },
             group: ConversationGroup::Discussions,
@@ -348,6 +359,7 @@ pub fn conversation(findings: &FindingList, discussions: &DiscussionList) -> Vec
                 .unwrap_or_else(|| d.updated_at.clone()),
             finding: None,
             discussion_id: Some(d.id.clone()),
+            discussion_owner: d.trail_id.clone(),
             discussion_updated_at: Some(d.updated_at.clone()),
             resolved: d.resolved,
             placement: None,

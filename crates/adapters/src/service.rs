@@ -423,9 +423,10 @@ impl WorkbenchServices for Services {
         }
         Ok(result)
     }
-    fn discussion(
+    fn scoped_discussion(
         &self,
         target: &RemoteTarget,
+        scope: diffz_core::discussion::DiscussionScope,
         id: &str,
         cancel: Cancellation,
     ) -> std::result::Result<diffz_core::discussion::DiscussionDetail, ServiceError> {
@@ -437,7 +438,7 @@ impl WorkbenchServices for Services {
         }
         let result = self
             .provider_for(&target.provider)
-            .and_then(|p| p.discussion(target, id, cancel.clone()))
+            .and_then(|p| p.scoped_discussion(target, scope, id, cancel.clone()))
             .map_err(|e| ServiceError::from(e.to_string()))?;
         if cancel.cancelled() {
             return Err("Discussion read cancelled".into());

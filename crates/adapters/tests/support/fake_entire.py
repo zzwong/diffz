@@ -321,6 +321,31 @@ def discussion_summary(i):
                                                  code_version_id="version_old", review_comment_id="finding_2")
     return row
 
+parent_id = load("change_open")["parent"]["id"] if CAPTURED else TRAIL
+trail_threads = f"/api/v1/{FORGE}/acme/trails/{parent_id}/discussions"
+if path == trail_threads or path.startswith(trail_threads + "/"):
+    assert backend == "cell" and query.pop("project_id") == [PROJECT]
+    if SCENARIO == "trail-threads-denied":
+        response({"detail": "denied"}, 403)
+    if path == trail_threads:
+        if CAPTURED or not SCENARIO.startswith("trail-threads"):
+            response({"items": [], "eventCursor": "0"})
+        assert query.pop("pageSize") == ["100"]
+        page = query.pop("pageToken", [""])[0]
+        assert page in ("", "second") and not query
+    else:
+        assert path == trail_threads + "/standalone" and not query
+        page = ""
+    row = discussion_summary(1)
+    row.update(id="standalone" if not page else "other", kind="discussion", trail_id=TRAIL,
+               created_by="account_1", created_by_identity={"account_id":"account_1", "kind":"account", "display_name":"Alice"})
+    if SCENARIO == "trail-threads-cross": row["trail_id"] = CHANGE
+    if path != trail_threads:
+        response({"discussion":row, "messages":[{"id":"m1", "author":"alice","identity":None,
+                  "body":"Retry timeouts?", "created_at":row["created_at"], "replies":None}], "eventCursor":"9"})
+    response({"items":[row], "eventCursor":"8" if page else "7",
+              "nextPageToken":"second" if not page or SCENARIO == "trail-threads-loop" else None})
+
 if path == CHANGE_PATH + "/discussions":
     if SCENARIO == "discussion-denied": response({"detail": "denied"}, 403)
     assert query.get("per_page") == ["100"]

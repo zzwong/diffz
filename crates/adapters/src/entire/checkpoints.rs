@@ -329,7 +329,8 @@ fn read_checkpoints(raw: &[u8]) -> std::result::Result<Option<(Vec<CheckpointRow
     for row in rows.iter().take(CHECKPOINT_LIMIT) {
         let object = row.as_object().ok_or(UNSUPPORTED_CHECKPOINTS)?;
         let id = object
-            .get("id")
+            .get("checkpointId")
+            .or_else(|| object.get("id"))
             .and_then(Value::as_str)
             .and_then(checkpoint_id)
             .ok_or(UNSUPPORTED_CHECKPOINTS)?;
@@ -345,7 +346,18 @@ fn read_checkpoints(raw: &[u8]) -> std::result::Result<Option<(Vec<CheckpointRow
                 .iter()
                 .find_map(|key| agent.get(*key).and_then(Value::as_str))
                 .and_then(|agent| bounded_field(agent, 48)),
-            _ => None,
+            _ => object
+                .get("agents")
+                .and_then(Value::as_array)
+                .and_then(|agents| {
+                    let names = agents
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(|a| bounded_field(a, 48))
+                        .take(4)
+                        .collect::<Vec<_>>();
+                    bounded_field(&names.join(", "), 48)
+                }),
         };
         let created_at = ["createdAt", "created_at"]
             .iter()
@@ -481,6 +493,21 @@ mod tests {
         assert!(!capped);
         let ids: Vec<_> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["cp_current_01", "old-style:2026/42"]);
+    }
+
+    #[test]
+    fn indexed_checkpoint_uses_the_live_id_and_agent_list() {
+        let raw = serde_json::to_vec(&json!({"checkpoints": [{
+            "checkpointId":"cp1", "commitSha":"a".repeat(40), "agents":["Claude Code","Codex"],
+            "filesTouched":["settings.toml"], "sessionCount":2, "sessions":[{"prompt":"PRIVATE"}]
+        }]}))
+        .unwrap();
+        let (rows, _) = read_checkpoints(&raw).unwrap().unwrap();
+        assert_eq!(rows[0].id, "cp1");
+        assert_eq!(rows[0].agent.as_deref(), Some("Claude Code, Codex"));
+        assert_eq!(rows[0].files, ["settings.toml"]);
+        assert_eq!(rows[0].session_count, Some(2));
+        assert!(!format!("{rows:?}").contains("PRIVATE"));
     }
 
     #[test]

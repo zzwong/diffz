@@ -485,6 +485,7 @@ mod tests {
                 placement: Some(place(&f, &versions(), &snapshot(), HEAD)),
                 finding: Some(f),
                 discussion_id: None,
+                discussion_owner: "change".into(),
                 discussion_updated_at: None,
                 resolved: false,
             }

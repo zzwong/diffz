@@ -35,7 +35,8 @@ diffz --doctor
 ```
 
 Use `entire login --device` where a browser cannot open directly. The minimum
-CLI version is **v0.12.2**. The [live checks](#tested-with) used **v0.13.7**.
+CLI version is **v0.12.2**. The reference version for the [live checks](#tested-with)
+is **v0.13.7**.
 `--doctor` checks external tools, not access to a particular repository.
 A successful login must still have permission to read the selected repository.
 Opening a bare project Trail also needs permission to inspect that project;
@@ -102,8 +103,9 @@ and full description. With the sidebar hidden, choose **Files** below the
 diff to pick another file. **Mark Reviewed** and **Review** stay in the
 toolbar.
 
-In **Comments**, choose **Load** to read findings and discussions. Expand
-a finding below its line for a preview, then choose **Open** for details.
+In **Comments**, choose **Load** to read findings on this Change and
+discussions on the parent Trail. Select a discussion to read its messages.
+Expand a finding below its line for a preview, then choose **Open** for details.
 In a narrow reader, use the gutter mark instead. To see feedback grouped by
 code version, set the **Findings** filter to **All** and expand **Stale
 findings**. Those findings stay off the current diff.
@@ -155,8 +157,8 @@ does not read `.entire/metadata` or the checkpoint refs. The
   records live.
 - Read source context for the selected snapshot without rewriting JSON file
   formatting during transport.
-- List the Change's findings and discussions in the Comments tab when you
-  choose Load. Rows are grouped by file and show kind, author, message count and
+- List the Change's findings and threads and the parent Trail's discussions
+  when you choose **Load** in **Comments**. Rows are grouped by file and show kind, author, message count and
   last activity; findings also show severity, status and Entire's stale mark.
   Selecting a row reads its messages, and a finding's suggested change is shown
   read-only. Filters separate agents and automation from people. The default
@@ -506,9 +508,7 @@ Cases still **not qualified** live are:
 
 - A GitHub mirror on Entire (including an Entire-only branch), a repository in
   a processing region outside the account's home region, and a large diff.
-- Standalone non-finding discussions, approval history on an approvals-enabled
-  repository, agent-authored findings, and indexed session rows with capture
-  enabled.
+- Findings from a review agent.
 - Naturally expired tokens, revoked access mid-session, unavailable processing
   placements, and retryable replica lag.
 - macOS desktop GUI sessions for Entire reviews.
@@ -533,17 +533,17 @@ Cases still **not qualified** live are:
 | `0.13.7` | `9ac3ef9f` | 2026-12-21 | Linux | Opt-in publishing and approval ([#181](https://github.com/zzwong/diffz/issues/181)) | Two low-severity findings left the Findings gate passing. A changed head blocked sending. Approval succeeded on the new head. Read-only reconciliation confirmed simulated unknown outcomes. |
 | `0.13.7` | `63c0b834` | 2026-12-22 | Linux | `--inspect --trail` and all eight live checks on two open Changes and one merged Change | All three opened. All 24 checks passed with fresh clones and a two-Change Trail. Discovery flagged possible partial access. |
 | `0.13.7` | `63c0b834` | 2026-12-22 | Linux (Brave) | [Signed-in web checks](https://github.com/zzwong/diffz/issues/182#issuecomment-7942823692) | Confirmed the inline human finding, line comment editor, Timeline, empty Sessions view, commit URL and selected-line URL. |
+| `0.13.7` | `d4d3a42a` | 2026-12-23 | Linux | [Interrupted publish](https://github.com/zzwong/diffz/issues/181) | Killed the service after HTTP 200 on the findings batch, before it read the response. Restart recovered `UnknownOutcome`. Reconcile returned `Confirmed` with no new POST. One draft produced one finding. |
+| `0.13.7` | `d4d3a42a` | 2026-12-23 | Linux | Approve with the gate disabled, then enabled | First attempt reported “Entire refused the approval (HTTP 409). Approvals may be disabled or unavailable for this Change.” A new approval with the gate enabled matched the reviewed head. |
+| `0.13.7` | `d4d3a42a` | 2026-12-23 | Linux (Xvfb) | One Change with a finding, a standalone discussion and an indexed synthetic session | Comments omitted the Trail discussion ([#426](https://github.com/zzwong/diffz/issues/426)). Sessions showed one row and “Checkpoints unavailable” ([#427](https://github.com/zzwong/diffz/issues/427)). |
+| `0.13.7` | `a114ccab` | 2026-12-23 | Linux (Xvfb) | Same signed-in Change after both fixes | Comments showed the line 2 finding and opened the standalone message. Approval history showed the approved commit. Sessions matched the CLI's one session. Selecting its checkpoint filtered Files to the one touched path. |
+| `0.13.7` | `a114ccab` | 2026-12-23 | Linux | Live contract tests with the Change, its clone and a two-Change Trail | Passed all eight checks. Discovery reported possible partial access. |
 
-On 2026-12-22, a read-only CLI check of the publishing Trail returned two
-reviews with two low-severity findings each, at lines 2 and 6. The Trail
-also returned two approvals and no session rows. Neither QA Trail returned
-a standalone discussion.
-
-The publishing run restored an unknown outbox state to test recovery. It did
-not interrupt a live write. Brave showed the low-severity findings on lines
-2 and 6. After a push, expanding the stale group revealed both line 6 findings.
-The gutter plus button opened a line comment editor. The check stopped
-before submitting a comment.
+The December 21 run simulated a lost response by restoring an outbox entry.
+The December 23 run interrupted a live request in a separate private repository.
+Only synthetic session data was uploaded. The approval event was visible in
+history even though the reviewer row still showed Pending. A recorded approval
+does not by itself satisfy the gate.
 
 ### Live contract test
 
@@ -576,19 +576,14 @@ body, stderr, a token, or account data.
 
 ## Roadmap
 
-[Full support is tracked in #175](https://github.com/zzwong/diffz/issues/175).
+The [Entire integration](https://github.com/zzwong/diffz/issues/175) covers
+the Trail picker, findings, discussions, approval history, session summaries
+and per-file checkpoints. See [Linux verification](https://github.com/zzwong/diffz/issues/182)
+and the [live results and limits](#verification). [Publishing](#publishing)
+requires an explicit launch flag.
 
-Diffz supports the Trail picker, findings and discussions, approval history,
-session summaries and per-file checkpoints. [Publishing](#publishing) requires
-an explicit launch flag.
-
-- [Linux verification](https://github.com/zzwong/diffz/issues/182) still needs
-  a standalone discussion. The live QA repository
-  had session capture disabled. Populated session rows were tested with fixtures.
-- [Publishing verification](https://github.com/zzwong/diffz/issues/181) still
-  needs a live interruption check.
-- [Hosted commit and compare browsing](https://github.com/zzwong/diffz/issues/180)
-  was closed as not planned. Use local Git reviews in a clone for those cases.
+[Hosted commit and compare browsing](https://github.com/zzwong/diffz/issues/180)
+is outside this scope. Use local Git reviews in a clone for those cases.
 
 ## Research baseline and primary sources
 
@@ -640,23 +635,25 @@ handle. The desktop picker opens through that handle rather than rebuilding a
 URL; saved snapshots and later refreshes still refer to one selected Change.
 The picker renders at most 50 rows per page and bounds remote display labels.
 The Trail picker command reopens the picker for the parent Trail of an open
-Change. Live qualification remains #182.
+Change. See [Verification](#verification).
 
 ### Findings and discussion readers
 
-`EntireReader::discussions` reads summaries from
-`GET /api/v1/repos/{placement}/changes/{number}/discussions?per_page=100&cursor=CURSOR`
-at the saved Change's verified processing placement. It follows only
-`next_cursor` (never `event_cursor`), at most ten 100-item pages and 8 MiB of
-raw CLI response bytes. The process stdout cap applies before JSON parsing,
-with each page using the remaining aggregate budget; whitespace and JSON
-escapes count too. `has_more` reports
-an exhausted local page budget; even a finished traversal remains access-filtered
-and is not a transactional view. Malformed responses, repeated IDs/cursors and
-endpoint errors are explicit failures, not empty or complete conversation states.
+`EntireReader::discussions` reads two lists on demand. The Change's processing
+region serves `/api/v1/repos/{placement}/changes/{number}/discussions` with
+`per_page` and `cursor`. The parent Trail's project region serves
+`/api/v1/{host}/{project}/trails/{trailId}/discussions` with `project_id`,
+`pageSize` and `pageToken`. The reader checks the parent against the saved
+Trail ID and the project resolver. Repository readers without project access
+can still see the Change threads.
 
-`EntireReader::discussion` lazily reads one thread from
-`GET /api/v1/repos/{placement}/changes/{number}/discussions/{discussion_id}`,
+Both lists share a limit of ten 100-item pages and 8 MiB of raw CLI response
+bytes, including whitespace and JSON escapes. The reader follows `next_cursor`
+or `nextPageToken`, never the event watermark. A page limit sets `has_more`.
+Repeated IDs, looping cursors and mismatched identities fail the read.
+
+`EntireReader::scoped_discussion` loads messages from the selected row's
+endpoint with the opaque discussion ID appended to its path,
 preserving opaque message and reply IDs, authors, contributor/participant
 identities, last-message metadata, summary/message etags, timestamps, empty
 bodies, resolution state and original finding metadata. IDs are not converted
@@ -676,7 +673,7 @@ discussions. A row missing a required field, or belonging to another Change,
 fails the whole read. Finding locations stay in the code version Entire
 reviewed; the next section says when diffz places them.
 
-`WorkbenchServices::findings`, `discussions` and `discussion` dispatch these
+`WorkbenchServices::findings`, `discussions` and `scoped_discussion` dispatch these
 reads under the service's read permit. Nothing they return is written to the
 review store. The Comments tab joins a finding to its reply thread on the
 finding's `discussion_id` or the discussion's `review_comment_id`, so each

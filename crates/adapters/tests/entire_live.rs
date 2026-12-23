@@ -27,7 +27,7 @@ use std::{
 };
 
 /// The CLI version docs/entire.md names as the adapter's reference.
-const REFERENCE_VERSION: [u64; 3] = [0, 12, 2];
+const REFERENCE_VERSION: [u64; 3] = [0, 13, 7];
 
 fn live() -> bool {
     let on = std::env::var_os("DIFFZ_ENTIRE_LIVE").is_some_and(|value| value == "1");

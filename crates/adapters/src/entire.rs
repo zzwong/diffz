@@ -656,19 +656,25 @@ impl EntireReader {
         })
     }
 
-    fn project(
+    fn resolve_project(
         &self,
         login: &Login,
         a: &TrailAddress,
-        number: u64,
         cancel: Cancellation,
-    ) -> Result<(ProjectTrail, Value)> {
-        let resolved = self.json(
+    ) -> Result<Option<(String, String)>> {
+        let raw = match self.request_failure(
             login,
             None,
             &format!("/api/v1/project-resolver/{}/{}", a.forge, a.project),
-            cancel.clone(),
-        )?;
+            cancel,
+            MAX_RESPONSE,
+        )? {
+            Ok(raw) => raw,
+            Err(failure) if failure.is_permission_denied() => return Ok(None),
+            Err(failure) => return Err(failure.message().into()),
+        };
+        let resolved: Value = serde_json::from_slice(&raw)
+            .map_err(|_| "Entire returned invalid JSON for an API read")?;
         if resolved["reference"]["host"] != a.forge
             || !text(&resolved, "/reference/project")?.eq_ignore_ascii_case(&a.project)
         {
@@ -681,6 +687,20 @@ impl EntireReader {
         text(&resolved, "/project/primaryProcessingCell")?;
         text(&resolved, "/project/region")?;
         let origin = api_origin(text(&resolved, "/project/apiUrl")?)?;
+        Ok(Some((origin, project_id.to_owned())))
+    }
+
+    fn project(
+        &self,
+        login: &Login,
+        a: &TrailAddress,
+        number: u64,
+        cancel: Cancellation,
+    ) -> Result<(ProjectTrail, Value)> {
+        let (origin, project_id) = self
+            .resolve_project(login, a, cancel.clone())?
+            .ok_or_else(|| Failure::Forbidden.message())?;
+        let project_id = project_id.as_str();
         // intent_document=true swaps the legacy bodyDocument for the Trail's intent.
         let endpoint = query(
             &format!("/api/v1/{}/{}/trails/{number}", a.forge, a.project),
@@ -1354,9 +1374,14 @@ struct Parent {
     number: u64,
 }
 impl Parent {
-    fn read(v: &Value, selected: &Selected, address: &TrailAddress) -> Result<Option<Self>> {
+    fn read(
+        v: &Value,
+        parent_number: Option<u64>,
+        project_pin: Option<&ProjectTrail>,
+        address: &TrailAddress,
+    ) -> Result<Option<Self>> {
         let Some(parent) = v.get("parent").filter(|p| !p.is_null()) else {
-            if selected.parent_number.is_some() {
+            if parent_number.is_some() {
                 return Err("Entire Change does not expose the parent needed to verify this project Trail URL; open its repository-scoped URL instead".into());
             }
             // Absence does not mean parentless: a repository-only reader may
@@ -1381,13 +1406,10 @@ impl Parent {
         {
             return Err("Entire Change has inconsistent project parent identity".into());
         }
-        if selected
-            .parent_number
-            .is_some_and(|expected| expected != number)
-        {
+        if parent_number.is_some_and(|expected| expected != number) {
             return Err("Entire Change has a different project Trail number".into());
         }
-        if let Some(expected) = &selected.project
+        if let Some(expected) = project_pin
             && (id != expected.id
                 || project_id != expected.project_id
                 || forge != expected.forge
@@ -1438,7 +1460,12 @@ impl EntireReader {
         {
             return Err("Entire returned a different Change identity".into());
         }
-        let parent = Parent::read(&detail, selected, address)?;
+        let parent = Parent::read(
+            &detail,
+            selected.parent_number,
+            selected.project.as_ref(),
+            address,
+        )?;
         let status = text(&detail, "/status")?;
         if !matches!(status, "open" | "draft" | "closed" | "merged") {
             return Err("Entire returned an unsupported Change lifecycle status".into());
@@ -1742,13 +1769,14 @@ impl ReviewProvider for EntireProvider {
     ) -> Result<diffz_core::discussion::DiscussionList> {
         self.reader()?.discussions(target, cancel)
     }
-    fn discussion(
+    fn scoped_discussion(
         &self,
         target: &RemoteTarget,
+        scope: diffz_core::discussion::DiscussionScope,
         id: &str,
         cancel: Cancellation,
     ) -> Result<diffz_core::discussion::DiscussionDetail> {
-        self.reader()?.discussion(target, id, cancel)
+        self.reader()?.scoped_discussion(target, scope, id, cancel)
     }
     fn approvals(
         &self,
