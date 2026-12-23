@@ -14,7 +14,7 @@
 </picture>
 
 <p align="center">
-  <a href="#installing">Install</a> · <a href="#review-walkthroughs">Walkthroughs</a> · <a href="https://zzwong.github.io/diffz/watch.html">Watch the 40-second demo</a>
+  <a href="#installing">Install</a> · <a href="#review-walkthroughs">Walkthroughs</a> · <a href="https://zzwong.github.io/diffz/watch.html">Watch demo (40s)</a>
 </p>
 
 ## Installing
@@ -44,36 +44,19 @@ For hosted reviews, sign in with [`gh`, `glab`, or `entire`](docs/install.md#ext
 
 ## Review walkthroughs
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed">
-        <img src="docs/previews/reader.png" width="392" alt="An inline reply explains why a 403 stops the upload."><br>
-        Read an inline reply
-      </a>
-    </td>
-    <td width="50%" align="center">
-      <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint">
-        <img src="docs/previews/entire.png" width="392" alt="Sessions lists the two files changed in a Codex checkpoint."><br>
-        Filter files by Entire checkpoint
-      </a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="docs/walkthroughs.md#follow-moved-code-between-files">
-        <img src="docs/previews/moved-code.png" width="392" alt="The Moved code lens connects four lines in plan.rs to their new location in release.rs."><br>
-        Follow moved code
-      </a>
-    </td>
-    <td align="center">
-      <a href="docs/walkthroughs.md#review-workflow-permissions">
-        <img src="docs/previews/lenses.png" width="392" alt="The Permissions lens shows a workflow changing from read to write access."><br>
-        Check workflow permissions
-      </a>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed"><img src="docs/previews/reader.png" width="392" alt="An inline reply explains why a 403 stops the upload."></a>
+  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint"><img src="docs/previews/entire.png" width="392" alt="Sessions lists the two files changed in a Codex checkpoint."></a>
+  <a href="docs/walkthroughs.md#follow-moved-code-between-files"><img src="docs/previews/moved-code.png" width="392" alt="The Moved code lens connects four lines in plan.rs to their new location in release.rs."></a>
+  <a href="docs/walkthroughs.md#review-workflow-permissions"><img src="docs/previews/lenses.png" width="392" alt="The Permissions lens shows a workflow changing from read to write access."></a>
+</p>
+
+<p align="center">
+  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed">Inline&nbsp;replies</a> ·
+  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint">Entire&nbsp;checkpoints</a> ·
+  <a href="docs/walkthroughs.md#follow-moved-code-between-files">Moved&nbsp;code</a> ·
+  <a href="docs/walkthroughs.md#review-workflow-permissions">Workflow&nbsp;permissions</a>
+</p>
 
 [Usage guide](docs/usage.md) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Themes](docs/themes.md) · [Contributing](CONTRIBUTING.md)
 
