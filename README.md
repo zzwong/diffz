@@ -2,7 +2,7 @@
 
 Native code review for GitHub, GitLab, Entire, and local Git.
 
-[![Play the 40-second diffz demo. Two agents change five files. Spot the extra permission.](packaging/site/poster.png)](https://zzwong.github.io/diffz/watch.html)
+[![Play “Look closer”, a 40-second review of workflow permissions in diffz.](packaging/site/poster.png)](https://zzwong.github.io/diffz/watch.html)
 
 ## Installing
 

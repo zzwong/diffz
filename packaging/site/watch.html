@@ -3,8 +3,8 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Looks good. — diffz</title>
-    <meta name="description" content="Two agents changed five files. Follow a code review in diffz and spot the extra permission in 40 seconds.">
+    <title>Look closer — diffz</title>
+    <meta name="description" content="Follow a code review in diffz as a reviewer spots a workflow change that gives tests write access.">
     <meta property="og:image" content="https://zzwong.github.io/diffz/poster.png">
     <style>
       body {
@@ -32,11 +32,11 @@
   </head>
   <body>
     <video controls autoplay playsinline poster="poster.png" src="review.mp4"
-           aria-label="Looks good. A 40-second code review in diffz." aria-describedby="story">
+           aria-label="Look closer, a 40-second code review in diffz." aria-describedby="story">
       <a href="review.mp4">Play the diffz demo</a>
     </video>
     <p id="story" hidden>
-      Two agents changed five files. The reviewer filters by checkpoint,
+      The reviewer filters files by agent checkpoint,
       follows a function from plan.rs to release.rs and spots a change from
       read to write in the release workflow. The permission applies to every
       job. On line 8 the reviewer drafts “Can we keep tests read-only?”
