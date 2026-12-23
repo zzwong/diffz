@@ -14,7 +14,7 @@ Silicon Macs running macOS 15 or later.
 ## Review walkthroughs
 
 <details>
-<summary>Read a thread and mark a file reviewed · 10 seconds</summary>
+<summary>Read a thread and mark a file reviewed · 11 seconds</summary>
 
 The retry loop handles timeouts. Does it retry a 403 too? Expand the
 thread under the changed line to read the reply. Hide the sidebar, pick
@@ -31,8 +31,8 @@ to the next file.
 <summary>Follow moved code between files · 6 seconds</summary>
 
 The release tag helper disappeared from `plan.rs`. Choose **Moved code**
-in [Lenses](docs/usage.md#lenses) and select either preview to jump between
-the matching lines in `plan.rs` and `release.rs`.
+in [Lenses](docs/usage.md#lenses). Follow **Moved from** above the diff to
+see the original lines, then select the preview for `release.rs` to jump back.
 
 ![The Moved code lens switches between the deleted and added lines of release_tag](docs/moved-code.gif)
 
@@ -41,14 +41,14 @@ the matching lines in `plan.rs` and `release.rs`.
 </details>
 
 <details>
-<summary>Review a workflow permission change · 12 seconds</summary>
+<summary>Review a workflow permission change · 14 seconds</summary>
 
 The release workflow now requests `contents: write`. Open **Permissions**
 in Lenses to compare it with the previous `read` access. Choose **Comment**
-on the changed line, draft a question about the scope of the permission,
-then open **Review** to check that the draft is included.
+to ask whether only the publish job needs write access. Open **Review**
+and select the draft to highlight the line beside it.
 
-![The Permissions lens highlights line 8 and the review preview counts one local comment](docs/lenses.gif)
+![Drafting a comment beside Permissions and selecting it in Review to highlight line 8](docs/lenses.gif)
 
 [Download the permissions review walkthrough (MP4)](docs/lenses.mp4?raw=true)
 
@@ -58,10 +58,10 @@ then open **Review** to check that the draft is included.
 <summary>Trace a change to an Entire checkpoint · 12 seconds</summary>
 
 Read the Trail intent, then switch from **Description** to **Sessions**.
-Below the session IDs, select a checkpoint to see just the files it
-touched. In this [Entire](docs/entire.md) example, one checkpoint touches
-two files and the other touches three. **Clear** brings back all five
-files. The recording uses sample data.
+Select a checkpoint under a commit to filter **Files**. In this sample
+[Entire](docs/entire.md) Change, the Codex checkpoint touches two files
+and the Claude Code checkpoint touches three. **Clear** brings back all
+five files.
 
 ![Switching between two checkpoints filters the file list to the workflow and tests, then to the Rust changes](docs/entire.gif)
 
@@ -211,13 +211,22 @@ Expand a thread or finding below its line to read a preview, then choose
 **Open** for the full controls. In a narrow reader, use the gutter mark
 instead.
 
+On **Home**, **Resume** returns to your latest review. When that review
+is still open, a short diff shows where you left off. Use **Open** to
+paste a review URL or choose a patch, branch comparison, staged changes
+or working tree.
+
 ## Publishing reviews
 
 Comments and review summaries stay local drafts until you publish them. Start
 diffz with `--allow-github-writes` for GitHub, `--allow-gitlab-writes` for
 GitLab, or `--allow-entire-writes` for [Entire](docs/entire.md#publishing).
-Open **Review** (**Preview Review** in the File menu) and confirm the preview
-to send it. Ref comparisons remain read-only. You can export local drafts.
+Open **Review** (**Preview Review** in the File menu). On wide windows,
+select a draft to see its lines beside the summary. Continue to the
+confirmation screen to check what will be sent before publishing.
+
+Hosted ref comparisons remain read-only. For a patch or local Git review,
+**Done** keeps the summary on this device. You can export local drafts.
 
 Click `+` in the gutter or press `C` to draft a comment on selected lines (or
 the whole file when none are selected). The Markdown composer includes a

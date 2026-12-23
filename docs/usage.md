@@ -146,7 +146,7 @@ In this example, **Moved code** highlights four matching lines from
 `plan.rs` at their new location in `release.rs`. Choose **Jump to Other End**
 to see the original lines.
 
-![The two previews connect the old and new locations of release_tag above the diff](lenses.png)
+![The two previews connect the old and new locations of release_tag beside the diff](lenses.png)
 
 The Public API and CI workflows views require a build with syntax support.
 Large maps fall back to a list. A standalone patch may contain complete
