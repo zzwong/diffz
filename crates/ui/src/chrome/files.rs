@@ -706,9 +706,11 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
-            .when(display.is_some() || self.inspector_visible, |d| {
-                d.border_r_1().border_color(skin.border)
-            })
+            // A pinned tree shares the reader's rounded edge whenever it has a frame.
+            .when(
+                display.is_some() || !self.files_visible || self.floating_inspector(window),
+                |d| d.border_r_1().border_color(skin.border),
+            )
             .when(display.is_none(), |d| {
                 d.child(self.review_header(window, cx))
             })

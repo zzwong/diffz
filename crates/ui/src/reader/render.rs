@@ -304,9 +304,8 @@ impl Render for Workbench {
                 .when(!inspector_floats, |d| {
                     d.rounded_b(crate::design::RADIUS_LG)
                         .overflow_hidden()
-                        .when(!show_inspector, |d| {
-                            d.border_l_1().when(!self.files_visible, |d| d.ml(SPACE_8))
-                        })
+                        .when(!self.files_visible, |d| d.ml(SPACE_8))
+                        .border_l_1()
                         .border_r_1()
                         .border_b_1()
                         .border_color(skin.border)

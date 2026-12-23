@@ -120,6 +120,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Opening the inspector keeps the diff aligned with the toolbar. The Files
+  divider ends at the rounded corner instead of extending below the diff.
 - Entire reviews report inaccessible checkpoint storage when the viewer
   lacks access or the app loses access while loading the list.
 - The Entire Change picker shows “branch unavailable” for a deleted branch.
