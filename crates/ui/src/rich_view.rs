@@ -31,6 +31,7 @@ impl Workbench {
     pub(crate) fn rich_active(&self) -> bool {
         !self.scoped()
             && self.settings.rich
+            && !self.at_report_target()
             && self.viewport.as_ref().is_some_and(|v| {
                 let v = v.borrow();
                 v.snapshot
@@ -38,15 +39,10 @@ impl Workbench {
                     .is_some_and(|f| diffz_core::presentation::default_wrap(&f.display_path()))
             })
     }
-    pub(crate) fn rich_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn prepare_rich_view(&mut self) -> Option<(&RichCache, bool, f32)> {
         let skin = self.skin();
-        let Some(viewport) = self.viewport.clone() else {
-            return div().into_any_element();
-        };
-        let v = viewport.borrow();
-        let Some(file) = v.snapshot.file(&v.file) else {
-            return div().into_any_element();
-        };
+        let v = self.viewport.as_ref()?.borrow();
+        let file = v.snapshot.file(&v.file)?;
         let inline = self.settings.rich_inline;
         let (split, font) = (v.split, v.font_size);
         let key = (
@@ -101,8 +97,12 @@ impl Workbench {
                 items: Rc::new(items),
             });
         }
-        drop(v);
-        let Some(cache) = self.rich_cache.as_ref() else {
+        Some((self.rich_cache.as_ref()?, split, font))
+    }
+
+    pub(crate) fn rich_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let skin = self.skin();
+        let Some((cache, split, font)) = self.prepare_rich_view() else {
             return div().into_any_element();
         };
         let (items, state) = (cache.items.clone(), cache.list.clone());

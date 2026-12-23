@@ -770,9 +770,17 @@ impl Workbench {
         let rows: Vec<_> = self
             .annotations
             .iter()
+            .take(
+                self.annotations
+                    .len()
+                    .saturating_sub(self.report.markers.len()),
+            )
             .enumerate()
             .filter(|(_, n)| !is_checkpoint_annotation(n))
             .collect();
+        if rows.is_empty() && self.report.loaded.is_some() {
+            return vec![];
+        }
         if rows.is_empty() {
             return vec![
                 panel_empty(

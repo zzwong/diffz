@@ -2,6 +2,7 @@ mod activation;
 mod appearance;
 pub(crate) mod artifacts;
 pub(crate) mod conversation;
+mod findings;
 mod links;
 mod lookahead;
 mod markers;
@@ -63,6 +64,7 @@ pub(crate) enum Panel {
     Palette,
     Preview,
     Export,
+    Findings,
     Outbox,
     Markers,
     Line,
@@ -165,6 +167,7 @@ pub(crate) struct Active {
     pub description_list: crate::review_panels::PanelList,
     pub evidence_list: crate::review_panels::PanelList,
     pub evidence_files: HashMap<FileId, FocusHandle>,
+    pub annotations_list: crate::review_panels::PanelList,
     pub checks_list: crate::review_panels::PanelList,
     pub artifacts_list: crate::review_panels::PanelList,
     pub sessions_list: crate::review_panels::PanelList,
@@ -232,6 +235,9 @@ pub(crate) struct Workbench {
     pub composer: ComposerState,
     pub summary_input: Entity<TextareaState>,
     pub export_input: Entity<InputState>,
+    pub report_jump_focus: FocusHandle,
+    pub report_input: Entity<InputState>,
+    pub report: findings::ReportState,
     pub diff_focus: FocusHandle,
     pub inline_focus: crate::reader::InlineFocus,
     pub root_focus: FocusHandle,
@@ -639,6 +645,10 @@ impl Workbench {
             composer: ComposerState::new(draft_input, table_columns_input, table_rows_input, cx),
             summary_input,
             export_input,
+            report_jump_focus: cx.focus_handle().tab_stop(true),
+            report_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("/path/to/report.json")),
+            report: Default::default(),
             diff_focus: cx.focus_handle().tab_stop(true),
             inline_focus: Default::default(),
             root_focus: cx.focus_handle(),

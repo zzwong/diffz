@@ -708,6 +708,9 @@ impl Workbench {
         if self.panel == Panel::Themes || panel == Panel::Themes {
             self.panel_focus = self.panel_focus.clone().tab_stop(panel == Panel::Themes);
         }
+        if self.panel == Panel::Findings {
+            self.report.cancel_load();
+        }
         self.review_revealed_lines = false;
         self.panel = panel;
     }
@@ -950,6 +953,7 @@ impl Workbench {
             expanded_checks: Default::default(),
             description_list: crate::review_panels::PanelList::new(cx),
             evidence_list: crate::review_panels::PanelList::new(cx),
+            annotations_list: crate::review_panels::PanelList::new(cx),
             checks_list: crate::review_panels::PanelList::new(cx),
             artifacts_list: crate::review_panels::PanelList::new(cx),
             sessions_list: crate::review_panels::PanelList::new(cx),
@@ -1003,6 +1007,7 @@ impl Workbench {
         self.source_choice_index = 0;
         self.search_hits.clear();
         self.drag_start = None;
+        self.report = Default::default();
         self.annotator_results = vec![];
         self.merge_annotations();
         self.protect_folds();
@@ -1827,6 +1832,8 @@ impl Workbench {
             .chain(flags)
             .chain(self.conversation.annotations())
             .chain(checkpoint_notes)
+            // The Annotations tab renders this suffix in its own report list.
+            .chain(self.report.markers.iter().cloned())
             .collect();
         if *self.annotations != annotations {
             self.annotations = Arc::new(annotations);
