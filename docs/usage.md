@@ -221,11 +221,13 @@ switch views.
   **Agent Commits Only** filters the file list by recognised commit trailers.
   Trailers link commits to agents and cannot prove who wrote a particular line.
   When the commit list is truncated, the lens covers only the loaded commits.
-- **Public API** compares public functions declared at the root of a changed
-  Rust `lib.rs`. A changed signature is a reason to check callers. The lens
-  reads declarations only: it does not evaluate conditional compilation
-  (`#[cfg]`), follow re-exports, expand macros or build the crate, and
-  macro-generated declarations and downstream callers are outside this view.
+- **Public API** compares top-level public functions in Rust `lib.rs` files
+  and library sources under `src/`. It skips `main.rs`, `build.rs`, `tests.rs`,
+  `src/bin/`, tests, benches, and examples. A changed signature is a reason
+  to check callers. The lens reads declarations only. It does not evaluate
+  conditional compilation (`#[cfg]`), follow re-exports, expand macros, or
+  build the crate. Macro-generated declarations and downstream callers are
+  outside this view.
 - **CI workflows** traces literal `needs` dependencies in GitHub Actions.
   Arrows point from a prerequisite to the job that waits for it. Dashed
   arrows mark removed links. Select a changed job to see its source. Runtime
