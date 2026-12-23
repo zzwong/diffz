@@ -23,7 +23,21 @@ pub trait ReviewProvider: Send + Sync {
     }
     fn discussion(
         &self,
+        target: &RemoteTarget,
+        id: &str,
+        cancel: Cancellation,
+    ) -> Result<diffz_core::discussion::DiscussionDetail> {
+        self.scoped_discussion(
+            target,
+            diffz_core::discussion::DiscussionScope::Change,
+            id,
+            cancel,
+        )
+    }
+    fn scoped_discussion(
+        &self,
         _target: &RemoteTarget,
+        _scope: diffz_core::discussion::DiscussionScope,
         _id: &str,
         _cancel: Cancellation,
     ) -> Result<diffz_core::discussion::DiscussionDetail> {

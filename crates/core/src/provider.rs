@@ -291,7 +291,21 @@ pub trait WorkbenchServices: Send + Sync {
     }
     fn discussion(
         &self,
+        target: &RemoteTarget,
+        id: &str,
+        cancel: Cancellation,
+    ) -> Result<crate::discussion::DiscussionDetail, ServiceError> {
+        self.scoped_discussion(
+            target,
+            crate::discussion::DiscussionScope::Change,
+            id,
+            cancel,
+        )
+    }
+    fn scoped_discussion(
+        &self,
         _target: &RemoteTarget,
+        _scope: crate::discussion::DiscussionScope,
         _id: &str,
         _cancel: Cancellation,
     ) -> Result<crate::discussion::DiscussionDetail, ServiceError> {

@@ -175,7 +175,7 @@ impl Conversation {
         index: usize,
         snapshot: &SnapshotId,
         head: &str,
-    ) -> Option<(Ticket, String)> {
+    ) -> Option<(Ticket, String, String)> {
         self.thread_cancel.cancel();
         self.thread_seq += 1;
         self.thread = Load::NotLoaded;
@@ -186,7 +186,8 @@ impl Conversation {
         let Load::Loaded(rows) = &self.list else {
             return None;
         };
-        let id = rows.rows.get(index)?.discussion_id.clone();
+        let row = rows.rows.get(index)?;
+        let id = row.discussion_id.clone();
         self.selected = Some(Selection {
             snapshot: snapshot.clone(),
             discussion_id: id.clone(),
@@ -195,7 +196,11 @@ impl Conversation {
         let id = id?;
         self.thread_cancel = Cancellation::default();
         self.thread = Load::Loading;
-        Some((self.ticket(snapshot, head, self.thread_cancel.clone()), id))
+        Some((
+            self.ticket(snapshot, head, self.thread_cancel.clone()),
+            id,
+            row.discussion_owner.clone(),
+        ))
     }
     pub fn finish_thread(
         &mut self,
@@ -507,7 +512,7 @@ impl Workbench {
             return;
         };
         cx.notify();
-        let Some((ticket, id)) = self.conversation.select(index, &snapshot, &head) else {
+        let Some((ticket, id, owner)) = self.conversation.select(index, &snapshot, &head) else {
             return;
         };
         let services = self.services.clone();
@@ -515,8 +520,19 @@ impl Workbench {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    use diffz_core::discussion::DiscussionScope;
+                    let scope = if target
+                        .entire
+                        .as_ref()
+                        .and_then(|t| t.project_trail_id.as_ref())
+                        == Some(&owner)
+                    {
+                        DiscussionScope::Trail
+                    } else {
+                        DiscussionScope::Change
+                    };
                     services
-                        .discussion(&target, &id, cancel)
+                        .scoped_discussion(&target, scope, &id, cancel)
                         .map_err(|e| format!("Could not read this thread: {e}"))
                 })
                 .await;
@@ -551,6 +567,7 @@ mod tests {
             last_activity: "2026-11-08T00:00:00Z".into(),
             finding: None,
             discussion_id: thread.map(Into::into),
+            discussion_owner: "change".into(),
             discussion_updated_at: None,
             resolved: false,
             placement: None,
@@ -586,7 +603,7 @@ mod tests {
         let mut c = Conversation::default();
         let list_ticket = c.begin(&id(), "head");
         assert!(c.finish(&list_ticket, Some((&id(), "head")), Ok(rows(false, 1))));
-        let (thread_ticket, _) = c.select(0, &id(), "head").unwrap();
+        let (thread_ticket, _, _) = c.select(0, &id(), "head").unwrap();
         assert!(c.is_selected(&id(), 0));
         assert!(matches!(c.thread, Load::Loading));
         assert!(c.cancel_in_flight());
@@ -627,14 +644,14 @@ mod tests {
                 more: false
             })
         ));
-        let (first, thread) = c.select(0, &id(), "head").unwrap();
+        let (first, thread, _) = c.select(0, &id(), "head").unwrap();
         assert_eq!(thread, "d1");
         // Choosing a row without a thread drops the pending read.
         assert!(c.select(1, &id(), "head").is_none());
         assert!(first.cancel.cancelled());
         assert!(c.is_selected(&id(), 1));
         assert!(!c.is_selected(&SnapshotId("another".into()), 1));
-        let (second, _) = c.select(0, &id(), "head").unwrap();
+        let (second, _, _) = c.select(0, &id(), "head").unwrap();
         assert!(c.is_selected(&id(), 0));
         if let Load::Loaded(rows) = &mut c.list {
             rows.rows[0].discussion_id = Some("d2".into());
@@ -748,7 +765,7 @@ pub(super) mod workbench_tests {
         let mut state = super::Conversation::default();
         let snapshot = SnapshotId("review".into());
         state.list = Load::Loaded(loaded());
-        let (ticket, id) = state.select(0, &snapshot, "head").unwrap();
+        let (ticket, id, _) = state.select(0, &snapshot, "head").unwrap();
         let detail: DiscussionDetail = serde_json::from_value(serde_json::json!({
             "discussion":{"id":id, "trail_id":"change", "title":"Fixed?", "kind":"review_comment",
                 "resolved":true, "message_count":1, "created_at":"", "updated_at":"2026-11-09T00:00:00Z",
@@ -1009,7 +1026,7 @@ pub(super) mod workbench_tests {
             let mut rows = discussions(1);
             rows.rows[0].discussion_updated_at = previous.map(String::from);
             state.list = Load::Loaded(rows);
-            let (ticket, _) = state.select(0, &snapshot, "head").unwrap();
+            let (ticket, _, _) = state.select(0, &snapshot, "head").unwrap();
             let mut discussion = discussion_list(1).items.remove(0);
             discussion.updated_at = updated.into();
             discussion.resolved = false;
@@ -1122,7 +1139,7 @@ pub(super) mod workbench_tests {
                 key.clone(),
             );
             app.update(cx, |a, cx| {
-                let (ticket, _) = a.conversation.select(0, &id, head).unwrap();
+                let (ticket, _, _) = a.conversation.select(0, &id, head).unwrap();
                 a.services = Arc::new(Offline {
                     next: Some(review.clone()),
                     discussions: Some(reopened),

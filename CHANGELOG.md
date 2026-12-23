@@ -124,6 +124,12 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Comments** now shows standalone discussions from the parent Entire Trail
+  alongside findings on the selected Change. Open a discussion to read its
+  messages.
+- **Sessions** now lists indexed Entire checkpoints when the response uses
+  `checkpointId` and `agents`. Select a checkpoint to filter **Files**.
+
 - Opening the inspector keeps the diff aligned with the toolbar. The Files
   divider ends at the rounded corner instead of extending below the diff.
 - Entire reviews report inaccessible checkpoint storage when the viewer
