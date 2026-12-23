@@ -5,6 +5,7 @@ main() {
     set -eu
     exec >&2
     releases=https://github.com/zzwong/diffz/releases
+    build_guide=https://github.com/zzwong/diffz/blob/main/docs/install.md#build-from-source
     version=${DIFFZ_VERSION:-}
     user=${DIFFZ_USER:-0}
     dry=${DIFFZ_DRY_RUN:-0}
@@ -98,7 +99,7 @@ main() {
             macos=$(sw_vers -productVersion)
             [ "${macos%%.*}" -ge 15 ] || die 'Update to macOS 15 or newer to install diffz.'
             portable=-macos-arm64.dmg ;;
-        *) die "No build for $platform. See $releases or build from source: https://github.com/zzwong/diffz#build-from-source" ;;
+        *) die "No build for $platform. See $releases or build from source: $build_guide" ;;
     esac
 
     # Quote paths for both the preview and the PATH hint, never for evaluation.
@@ -268,7 +269,7 @@ main() {
         run tar -xzf "$asset" -C unpack || die 'Check tar and available disk space, then retry.'
         run ./unpack/usr/bin/diffz --version || {
             if [ "$?" = 126 ]; then die 'Set TMPDIR to a directory that allows execution and retry.'; fi
-            hint='Build from source: https://github.com/zzwong/diffz#build-from-source'
+            hint="Build from source: $build_guide"
             if [ -n "$package" ]; then
                 hint="Run the installer without --user (unset DIFFZ_USER) to install $package."
             fi
