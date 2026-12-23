@@ -9,8 +9,8 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
-  <img src="docs/screenshot.png" alt="The diffz reader shows the changed files and an inline discussion about retrying failed uploads in upload.rs.">
+  <source media="(prefers-color-scheme: light)" srcset="docs/readme/screenshot-light.svg">
+  <img src="docs/readme/screenshot.svg" alt="The diffz reader shows the changed files and an inline discussion about retrying failed uploads in upload.rs.">
 </picture>
 
 <p align="center">
@@ -42,22 +42,29 @@ diffz --fixture F01        # Sample review
 For hosted reviews, sign in with [`gh`, `glab`, or `entire`](docs/install.md#external-tools).
 [Drafts stay local](docs/usage.md#publishing-reviews) until you enable publishing and confirm.
 
+[Usage guide](docs/usage.md) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Themes](docs/themes.md)
+
 ## Review walkthroughs
 
 <p align="center">
-  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed"><img src="docs/previews/reader.png" width="392" alt="An inline reply explains why a 403 stops the upload."></a>
-  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint"><img src="docs/previews/entire.png" width="392" alt="Sessions lists the two files changed in a Codex checkpoint."></a>
-  <a href="docs/walkthroughs.md#follow-moved-code-between-files"><img src="docs/previews/moved-code.png" width="392" alt="The Moved code lens connects four lines in plan.rs to their new location in release.rs."></a>
-  <a href="docs/walkthroughs.md#review-workflow-permissions"><img src="docs/previews/lenses.png" width="392" alt="The Permissions lens shows a workflow changing from read to write access."></a>
+  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed"><picture>
+    <source media="(max-width: 639px)" srcset="docs/readme/reader.svg" width="404">
+    <img src="docs/readme/reader.svg" width="49%" alt="Read inline replies about an upload that failed with a 403.">
+  </picture></a>
+  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint"><picture>
+    <source media="(max-width: 639px)" srcset="docs/readme/entire.svg" width="404">
+    <img src="docs/readme/entire.svg" width="49%" alt="Filter by Entire checkpoint to see the two files Codex changed.">
+  </picture></a>
+  <a href="docs/walkthroughs.md#follow-moved-code-between-files"><picture>
+    <source media="(max-width: 639px)" srcset="docs/readme/moved-code.svg" width="404">
+    <img src="docs/readme/moved-code.svg" width="49%" alt="Follow code between files from plan.rs to release.rs.">
+  </picture></a>
+  <a href="docs/walkthroughs.md#review-workflow-permissions"><picture>
+    <source media="(max-width: 639px)" srcset="docs/readme/lenses.svg" width="404">
+    <img src="docs/readme/lenses.svg" width="49%" alt="Check workflow permissions as access changes from read to write.">
+  </picture></a>
 </p>
 
-<p align="center">
-  <a href="docs/walkthroughs.md#read-a-reply-and-mark-a-file-reviewed">Inline&nbsp;replies</a> ·
-  <a href="docs/walkthroughs.md#filter-files-by-entire-checkpoint">Entire&nbsp;checkpoints</a> ·
-  <a href="docs/walkthroughs.md#follow-moved-code-between-files">Moved&nbsp;code</a> ·
-  <a href="docs/walkthroughs.md#review-workflow-permissions">Workflow&nbsp;permissions</a>
-</p>
+---
 
-[Usage guide](docs/usage.md) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Themes](docs/themes.md) · [Contributing](CONTRIBUTING.md)
-
-[MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Contributing](CONTRIBUTING.md) · [MIT license](LICENSE) · [Notices](THIRD_PARTY_NOTICES.md)
