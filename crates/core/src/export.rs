@@ -17,15 +17,62 @@ pub struct ContextExport {
     pub provenance: String,
 }
 impl ContextExport {
+    fn check_size(text: &str, notes: &[String]) -> Result<(), String> {
+        if text.len() > 1024 * 1024 || notes.iter().map(String::len).sum::<usize>() > 1024 * 1024 {
+            return Err("selected context is larger than 1 MiB".into());
+        }
+        Ok(())
+    }
+
+    /// Check an export for internal consistency, without trusting its origin.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != 1 {
+            return Err("unsupported context export version".into());
+        }
+        let (a, b) = (&self.selection.start, &self.selection.end);
+        if a.snapshot != self.snapshot
+            || b.snapshot != self.snapshot
+            || a.file != b.file
+            || a.side != b.side
+            || a.line == 0
+            || b.line == 0
+        {
+            return Err("inconsistent selection in context export".into());
+        }
+        if RepoPath::new(self.source_path_bytes.clone())?.display() != self.source_path {
+            return Err("inconsistent source path in context export".into());
+        }
+        Self::check_size(&self.text, &self.notes)
+    }
+
+    /// Only drafts intersecting the previewed range can accompany the selection.
+    pub fn from_drafts(
+        snapshot: &Snapshot,
+        selection: SourceSelection,
+        drafts: &[Draft],
+    ) -> Result<Self, String> {
+        let (a, b) = (&selection.start, &selection.end);
+        let notes = drafts
+            .iter()
+            .filter(|d| {
+                d.snapshot == snapshot.id
+                    && d.file == a.file
+                    && d.side == a.side
+                    && d.line >= a.line.min(b.line)
+                    && d.start_line <= a.line.max(b.line)
+            })
+            .map(|d| d.body.clone())
+            .collect();
+        Self::selected(snapshot, selection, notes)
+    }
+
     pub fn selected(
         snapshot: &Snapshot,
         selection: SourceSelection,
         notes: Vec<String>,
     ) -> Result<Self, String> {
         let text = snapshot.copy_selection(&selection)?;
-        if text.len() > 1024 * 1024 || notes.iter().map(String::len).sum::<usize>() > 1024 * 1024 {
-            return Err("selected context is larger than 1 MiB".into());
-        }
+        Self::check_size(&text, &notes)?;
         let file = snapshot
             .file(&selection.start.file)
             .ok_or("selected source file is missing")?;
@@ -42,7 +89,11 @@ impl ContextExport {
             source_path_bytes: path.bytes().to_vec(),
             origin: snapshot.origin.clone(),
             repository: snapshot.remote.as_ref().map(|r| r.repository.clone()),
-            reviewed_head: snapshot.remote.as_ref().map(|r| r.head.clone()),
+            reviewed_head: snapshot
+                .remote
+                .as_ref()
+                .map(|r| r.head.clone())
+                .or_else(|| snapshot.local_head.clone()),
             selection,
             text,
             notes,

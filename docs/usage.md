@@ -128,6 +128,48 @@ serialized request, or `null` when none was named; `message` appears only with
 `error`. The exit status is `0` when `status` is not `error`, and non-zero
 otherwise.
 
+## Review with a coding agent
+
+Install the [diffz skill](../skills/diffz/SKILL.md) in your project with
+`npx skills add zzwong/diffz --skill diffz`. The skill needs a separate
+[diffz installation](install.md). Try “Open my staged changes in diffz and
+tell me where to start reading.”
+
+### Install for your account
+
+If `diffz --help` lists `skills`, use the copy bundled with the app. These
+commands work offline without Node. With v0.5.0, use the project install
+above or copy the skill file to one of the paths below.
+
+| Agent | Install | Destination |
+| --- | --- | --- |
+| Codex | `diffz skills install` | `~/.agents/skills/diffz/SKILL.md` |
+| Claude Code | `diffz skills install --claude` | `~/.claude/skills/diffz/SKILL.md` |
+
+Run `diffz skills check` (add `--claude` for Claude Code) after an upgrade.
+It exits nonzero if the file is missing or differs. Compare it with
+`diffz skills get`, then move your copy aside before reinstalling.
+Installation never replaces an existing file.
+
+### Share selected feedback
+
+1. Select source lines in the reader. In the command palette, choose
+   **Export selected context**.
+2. Check the text and overlapping draft notes in the preview. Enter an
+   absolute path to a new JSON file outside the repository.
+3. Give the agent that file and say which changes to make. For example,
+   “Use these diffz notes to fix the retry loop, then show me the diff.”
+
+The export includes the review title and origin, which can identify your
+repository or a local path. Anyone you share it with can read the selected
+code and notes. Exporting it does not contact an agent.
+
+`diffz feedback FILE` checks a version 1 export and prints it as one JSON
+line without opening your review database. It cannot verify the file's
+origin or tell whether the code changed. Check the side, path, text and
+reviewed revision before applying feedback. On v0.5.0, share the JSON
+file directly.
+
 ## Comparing two refs
 
 `--compare` takes a GitHub or GitLab compare URL and detects the provider from

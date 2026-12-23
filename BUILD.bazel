@@ -39,6 +39,7 @@ UI_TESTS = diffz_crate(
 APP_TESTS = diffz_crate(
     name = "app", package = "crates/app", crate_name = "diffz",
     features = ["default", "desktop", "syntax", "wasm"], deps = [":core", ":adapters", ":ui"],
+    compile_data = ["skills/diffz/SKILL.md"],
     unit_compile_data = ["packaging/linux/io.github.zzwong.Diffz.desktop"],
 )
 
