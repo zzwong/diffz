@@ -100,11 +100,12 @@ without running it.
 
 ## Lenses
 
-Open the command palette and choose **Show Lenses**, or choose **Lenses**
-from the review overview menu. Select a result to read its source in the
-diff. **Open File** returns to the reader. When the patch contains the
-exact lines, **Comment** opens a local draft. In a narrow window, choose
-**All Lenses** above the diff to switch views.
+Choose **Lenses** in the Files sidebar or below the diff when the sidebar
+is hidden. You can also choose **Show Lenses** in the command palette.
+Select a result to read its source in the diff. **Open File** returns to
+the reader. When the patch contains the exact lines, **Comment** opens a
+local draft. In a narrow window, choose **All Lenses** above the diff to
+switch views.
 
 - **Permissions** shows changes to requested access. A workflow can request
   access that the repository does not grant.
@@ -139,6 +140,12 @@ exact lines, **Comment** opens a local draft. In a narrow window, choose
   self-contained Prisma schema. Select a changed model to compare its
   fields before and after the change. The lens reads declarations only. It never
   connects to a database or runs a migration.
+
+In this example, **Moved code** highlights four matching lines from
+`plan.rs` at their new location in `release.rs`. Choose **Jump to Other End**
+to see the original lines.
+
+![The two previews connect the old and new locations of release_tag above the diff](lenses.png)
 
 The Public API and CI workflows views require a build with syntax support.
 Large maps fall back to a list. A standalone patch may contain complete

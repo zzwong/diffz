@@ -1,50 +1,93 @@
 # diffz
 
-diffz is a native desktop app for reading and reviewing diffs: GitHub pull
-requests, GitLab merge requests, Entire Changes, patch files, and local Git
-comparisons. It is written in Rust with [GPUI](https://www.gpui.rs) and runs on
-x86_64 Linux and Apple Silicon macOS (macOS 15 or newer).
+Review GitHub pull requests, GitLab merge requests, Entire Changes, patches
+and local Git diffs in a native desktop app for x86_64 Linux and Apple
+Silicon Macs running macOS 15 or later.
 
-![diffz showing Dependencies alongside the Cargo.lock diff](docs/screenshot.png)
+[Install](#installing) · [Usage](#usage) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Publishing reviews](#publishing-reviews)
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
+  <img alt="An inline discussion below the retry loop in upload.rs. The author explains why a 403 stops the upload." src="docs/screenshot.png">
+</picture>
+
+## Review walkthroughs
+
+<details>
+<summary>Read a thread and mark a file reviewed · 10 seconds</summary>
+
+The retry loop handles timeouts. Does it retry a 403 too? Expand the
+thread under the changed line to read the reply. Hide the sidebar, pick
+`src/error.rs` from **Files**, then choose **Mark Reviewed** to advance
+to the next file.
+
+![An inline reply, the floating file picker and review progress advancing to one of four files](docs/reader.gif)
+
+[Download the inline review walkthrough (MP4)](docs/reader.mp4?raw=true)
+
+</details>
+
+<details>
+<summary>Follow moved code between files · 6 seconds</summary>
+
+The release tag helper disappeared from `plan.rs`. Choose **Moved code**
+in [Lenses](docs/usage.md#lenses) and select either preview to jump between
+the matching lines in `plan.rs` and `release.rs`.
+
+![The Moved code lens switches between the deleted and added lines of release_tag](docs/moved-code.gif)
+
+[Download the moved code walkthrough (MP4)](docs/moved-code.mp4?raw=true)
+
+</details>
+
+<details>
+<summary>Review a workflow permission change · 12 seconds</summary>
+
+The release workflow now requests `contents: write`. Open **Permissions**
+in Lenses to compare it with the previous `read` access. Choose **Comment**
+on the changed line, draft a question about the scope of the permission,
+then open **Review** to check that the draft is included.
+
+![The Permissions lens highlights line 8 and the review preview counts one local comment](docs/lenses.gif)
+
+[Download the permissions review walkthrough (MP4)](docs/lenses.mp4?raw=true)
+
+</details>
+
+<details>
+<summary>Trace a change to an Entire checkpoint · 12 seconds</summary>
+
+Read the Trail intent, then switch from **Description** to **Sessions**.
+Below the session IDs, select a checkpoint to see just the files it
+touched. In this [Entire](docs/entire.md) example, one checkpoint touches
+two files and the other touches three. **Clear** brings back all five
+files. The recording uses sample data.
+
+![Switching between two checkpoints filters the file list to the workflow and tests, then to the Rust changes](docs/entire.gif)
+
+[Download the Entire checkpoints walkthrough (MP4)](docs/entire.mp4?raw=true)
+
+</details>
 
 ## Features
 
-- **Multiple sources:** Opens GitHub pull requests (`gh`), GitLab merge
-  requests (`glab`), GitHub and GitLab ref comparisons, Entire Changes
-  (`entire` and `curl`; see [Entire support](docs/entire.md)), unified diff
-  files, and local Git diffs.
-- **Readable diffs:** Unified and split layouts, soft wrap, built-in syntax
-  colouring in 19 languages, word-level marks on changed lines, and a rich view
-  for Markdown files (side by side in split view, stacked in unified view).
-- **Untruncated long lines:** Text measurement uses the platform's native text
-  system, so long lines never truncate and wrapped prose or minified files
-  select and scroll as expected.
-- **[Lenses](docs/usage.md#lenses):** Follow a dependency change to its
-  lockfile entry, jump between both ends of a move, or inspect requested
-  workflow permissions. Choose **Show Lenses** in the command palette.
-- **[PR artifacts](docs/usage.md#pull-request-artifacts):** Read Markdown
-  reports and compare revisions in the review overview, or open interactive
-  HTML on GitHub.
-- **Fixed snapshots:** Each review is a snapshot that does not change under
-  you. Refresh checks for a newer revision and offers it as a separate step.
-- **Local drafts, gated publishing:** Line and file comments start as local
-  drafts in SQLite. Publishing to GitHub or GitLab is off until you enable it
-  with a flag, and a preview always comes first.
-- **Themes:** Light and dark themes ship built in. [Omarchy](https://omarchy.org)
-  `colors.toml` palettes reload live as the file changes
-  ([themes](docs/themes.md)).
-
-## Review a change with lenses
-
-In this example, six lines moved from `plan.rs` to `release.rs`. Choose
-either end to see the matching lines in the diff.
-
-![Moved code with six lines from plan.rs selected in release.rs](docs/lenses.png)
-
-[Watch the local review](docs/lenses.mp4): start on the Lenses overview,
-open Permissions to compare `read` with requested `write` access, draft a
-question on the changed workflow line, then confirm it is counted in Review
-preview.
+- Read unified or split diffs with word-level changes, soft wrap and syntax
+  colouring in 19 languages. Select and scroll long lines without truncation.
+- Compare rendered Markdown side by side in split view or stacked in
+  unified view.
+- Use [Lenses](docs/usage.md#lenses) to trace dependencies to the lockfile,
+  follow moved code and inspect workflow permissions.
+- Open [PR artifacts](docs/usage.md#pull-request-artifacts) alongside the
+  diff. Read Markdown reports, compare revisions or open interactive HTML
+  on GitHub.
+- Compare two GitHub or GitLab refs in a
+  [read-only review](docs/usage.md#comparing-two-refs).
+- Keep your place as new commits arrive. **Refresh** offers a new snapshot
+  without replacing the one you're reviewing.
+- Save drafts locally. [Publishing](#publishing-reviews) to GitHub, GitLab
+  or Entire requires an explicit launch flag and a preview.
+- Choose a light or dark [theme](docs/themes.md), or follow changes to
+  your Omarchy `colors.toml` palette.
 
 ## Installing
 
@@ -74,10 +117,10 @@ Patch files and local Git comparisons need no forge CLI.
 
 ### Build from source
 
-diffz builds from source on macOS and Linux with a Rust toolchain via
-[rustup](https://rustup.rs), plus your distribution's native dependencies on
-Linux. See [Build from source](docs/install.md#build-from-source) for the full
-steps, CMake requirements, and macOS app bundle instructions.
+diffz is written in Rust with [GPUI](https://www.gpui.rs). Install Rust via
+[rustup](https://rustup.rs) and, on Linux, your distribution's native
+dependencies. See [Build from source](docs/install.md#build-from-source) for
+the full steps, CMake requirements, and macOS app bundle instructions.
 
 ## Usage
 
