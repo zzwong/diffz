@@ -110,6 +110,7 @@ impl Viewport {
         } else {
             end.clone()
         };
+        self.linked_lines = None;
         self.selection = Some(SourceSelection {
             start,
             end: end.clone(),
@@ -499,6 +500,29 @@ mod selection_navigation_tests {
             assert!(v.source_row_bounds(&unified, &p).is_none());
         })
         .unwrap();
+    }
+
+    #[test]
+    fn only_linked_ranges_use_the_line_highlight() {
+        for split in [false, true] {
+            let mut v = viewport(PATCH, split);
+            select(&mut v, Side::Right, 21, 0);
+            let point = v.selection.as_ref().unwrap().start.clone();
+            v.select_linked_lines(point.clone(), 22);
+            assert!(v.linked_lines().is_some());
+            assert_eq!(endpoint(&v), (Side::Right, 22, 5));
+            let range = v.draft_selection().unwrap();
+            assert_eq!(range.start, point);
+            v.select_search_match(range);
+            assert!(v.linked_lines().is_none());
+            v.select_linked_lines(point.clone(), 22);
+            assert!(v.active_search.is_none());
+            v.move_selection(Motion::Home, false);
+            assert!(v.linked_lines().is_none());
+            v.select_linked_lines(point.clone(), 21);
+            v.select_source_line(point);
+            assert!(v.linked_lines().is_none());
+        }
     }
 
     #[test]

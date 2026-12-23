@@ -137,9 +137,8 @@ impl Workbench {
             && let Some(view) = self.viewport.as_ref()
         {
             let mut view = view.borrow_mut();
-            view.active_search = None;
             view.reveal(point.clone());
-            view.select_source_lines(point, last);
+            view.select_linked_lines(point, last);
         }
         cx.notify();
     }

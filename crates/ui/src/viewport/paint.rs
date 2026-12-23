@@ -31,6 +31,7 @@ impl LineFill {
 impl Viewport {
     pub fn paint(&self, frame: &Frame, skin: Skin, window: &mut Window, cx: &mut App) {
         let colors = self.paint_colors();
+        let linked = self.linked_lines();
         window.paint_quad(fill(frame.bounds, skin.base));
         // Hit bounds are in display order, including the two cells of a split row.
         let mut markers = frame.markers.iter().peekable();
@@ -79,12 +80,6 @@ impl Viewport {
                         point(frame.bounds.left(), y + px(p.row.height - p.row.band)),
                         size(px(self.width), px(p.row.band)),
                     );
-                    window.paint_quad(fill(band, skin.base));
-                    window.paint_quad(fill(band, skin.accent.opacity(0.07)));
-                    window.paint_quad(fill(
-                        Bounds::new(band.origin, size(px(self.width), px(1.0))),
-                        skin.border,
-                    ));
                     let text_y = band.top()
                         + px((p.row.band - crate::design::Role::Caption.size() * 1.4) / 2.);
                     for c in frame.context_controls.iter().filter(|c| c.row == p.index) {
@@ -92,7 +87,7 @@ impl Viewport {
                         paint_label(
                             &c.label,
                             origin,
-                            skin.tone_ink(Tone::Accent, skin.base),
+                            skin.tone_ink(Tone::Accent, label_ground),
                             crate::design::Role::Caption.size(),
                             &self.family,
                             window,
@@ -105,6 +100,11 @@ impl Viewport {
             for cell in &p.row.cells {
                 let x = frame.bounds.left() + px(cell.x);
                 let cb = Bounds::new(point(x, y), size(px(cell.width), px(p.row.height)));
+                let target = linked.is_some_and(|s| {
+                    p.row
+                        .source_number(cell, s.start.side)
+                        .is_some_and(|n| (s.start.line..=s.end.line).contains(&n))
+                });
                 let caret = self.selection.as_ref().is_some_and(|s| {
                     s.start == s.end && p.row.source_number(cell, s.end.side) == Some(s.end.line)
                 });
@@ -114,8 +114,12 @@ impl Viewport {
                     .is_some_and(|p| p.side == cell.side && p.line == cell.cell.number);
                 let mark = self.line_release(cell.cell.kind, cell.cell.number, hover);
                 let release = mark.as_ref();
-                let line =
-                    LineFill::new(skin, cell.cell.kind, caret, release.is_some_and(|r| r.dim));
+                let mut line = LineFill::new(
+                    skin,
+                    cell.cell.kind,
+                    caret || target,
+                    release.is_some_and(|r| r.dim),
+                );
                 let moved = self.moved.contains(&(cell.side, cell.cell.number));
                 let moved_icon = if moved {
                     match cell.cell.kind {
@@ -126,15 +130,13 @@ impl Viewport {
                 } else {
                     None
                 };
-                let bg = if moved {
-                    skin.tint(Tone::Accent, crate::theme::Ground::Base)
-                } else {
-                    line.base
-                };
-                window.paint_quad(fill(cb, bg));
-                if let Some(wash) = line.selection {
-                    window.paint_quad(fill(cb, wash));
+                if moved {
+                    line.base = skin.tint(Tone::Accent, crate::theme::Ground::Base);
                 }
+                let bg = line
+                    .selection
+                    .map_or(line.base, |wash| line.base.blend(wash));
+                window.paint_quad(fill(cb, bg));
                 if let Some((index, dim)) = release.and_then(|r| Some((r.release?, r.dim))) {
                     // A band between the line numbers and the text, in the release's color.
                     let band = Bounds::new(
@@ -306,8 +308,9 @@ impl Viewport {
                                 ));
                             }
                         }
-                        if let Some(range) =
-                            self.selection_range(cell, p.row.unified, p.row.old_number)
+                        if linked.is_none()
+                            && let Some(range) =
+                                self.selection_range(cell, p.row.unified, p.row.old_number)
                         {
                             for rect in line.rectangles(range) {
                                 window.paint_quad(fill(

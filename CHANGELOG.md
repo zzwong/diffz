@@ -78,6 +78,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Files, Lenses, and Sessions leave space between the current row and the
+  one under the pointer. Checkpoints group their files under the agent.
+  Following a lens or draft highlights whole lines so word changes stay
+  visible.
 - On wide windows, review drafts beside the diff. Select a draft to see its
   lines before continuing to the separate confirmation step. Lenses share
   the inspector, with a link back to the other end of a code move. Local

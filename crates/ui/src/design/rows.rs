@@ -112,6 +112,18 @@ pub fn clean_matches(text: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
 /// The hover group of a row and its accessory, so both take the hover fill together.
 const ROW_GROUP: &str = "design-list-row";
 
+/// Independent navigation targets need space for their fill and focus ring.
+/// Card separators are for settings rows, not for a list of destinations.
+pub(crate) fn navigation_group(id: &'static str, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(label)
+        .flex()
+        .flex_col()
+        .gap(SPACE_4)
+}
+
 /// One row of a list, picker or menu.
 #[derive(IntoElement)]
 pub struct ListRow {
@@ -420,9 +432,13 @@ impl ListRow {
             } else {
                 self.title.clone()
             })
-            .when_some(detail.clone().or(self.tooltip.clone()), |d, text| {
-                d.aria_description(text)
-            })
+            .when_some(
+                detail
+                    .clone()
+                    .or_else(|| self.tooltip.clone())
+                    .or_else(|| self.tail.clone()),
+                |d, text| d.aria_description(text),
+            )
             .when(self.cursor, |d| d.aria_selected(true))
             .when(!self.keys.is_empty(), |d| {
                 d.aria_keyshortcuts(self.keys.join(" "))
