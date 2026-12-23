@@ -23,11 +23,18 @@ configured. Choose **Open** to paste a URL, pick a patch or compare local
 changes. Outside a text field, paste an address with `Cmd+V` on macOS
 or `Ctrl+V` on Linux.
 
+On **Home**, choose **Resume** to return to your latest review. If it’s
+still open, a short diff shows where you left off.
+
 An existing file takes precedence over an address. Use `--patch`, `--pr`,
 `--mr`, `--compare` or `--trail` to specify the source.
 
 ### In the reader
 
+- Use unified or split view to see word-level edits. The default build
+  highlights syntax in 19 languages.
+- Compare rendered Markdown side by side in split view or stack the two
+  versions in unified view.
 - Select the title in **Files** to read the description or Trail intent.
 - Press `S` to change the [review scope](#review-scope). **Mark Reviewed**
   advances to the next unreviewed file.

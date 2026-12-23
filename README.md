@@ -12,7 +12,9 @@ Linux (x86_64) and macOS 15 or later (Apple Silicon).
 curl -fsSL https://zzwong.github.io/diffz/install.sh | sh
 ```
 
-[Installer source](https://zzwong.github.io/diffz/install.sh) · [Releases](https://github.com/zzwong/diffz/releases) · [Install options](docs/install.md)
+<a name="build-from-source"></a>
+
+[Installer source](https://zzwong.github.io/diffz/install.sh) · [Releases](https://github.com/zzwong/diffz/releases) · [Install options](docs/install.md) · [Build from source](docs/install.md#build-from-source)
 
 ## Usage
 

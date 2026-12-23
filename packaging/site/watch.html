@@ -31,10 +31,17 @@
     </style>
   </head>
   <body>
-    <video controls autoplay playsinline poster="poster.png" src="review.mp4"
+    <video controls playsinline poster="title.jpg" src="review.mp4"
            aria-label="Look closer, a 40-second code review in diffz." aria-describedby="story">
       <a href="review.mp4">Play the diffz demo</a>
     </video>
+    <script>
+      if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+        const video = document.querySelector("video")
+        // Native controls remain available when the browser blocks playback.
+        video.play().catch(() => {})
+      }
+    </script>
     <p id="story" hidden>
       The reviewer filters files by agent checkpoint,
       follows a function from plan.rs to release.rs and spots a change from
