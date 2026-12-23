@@ -1,0 +1,35 @@
+diff --git a/README.md b/README.md
+index 90377c6da91a035718de259b0b16b37775bd65fb..3aa1f09703fb4d4470c92568c84253a4674882cd 100644
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ Retry failed uploads.
++Wait one second between attempts.
+diff --git a/src/defaults.rs b/src/defaults.rs
+deleted file mode 100644
+index 05691567e904e7cb501c4ed3c843d8f80319af93..0000000000000000000000000000000000000000
+--- a/src/defaults.rs
++++ /dev/null
+@@ -1 +0,0 @@
+-pub const DEFAULT_ATTEMPTS: u32 = 3;
+diff --git a/src/options.rs b/src/retry.rs
+similarity index 78%
+rename from src/options.rs
+rename to src/retry.rs
+index 8879392d809e914a2f34ca2cfb7c334afbe4f7ed..93f31ef38c69487ddf8468e95ea103d3fcfb7d81 100644
+--- a/src/options.rs
++++ b/src/retry.rs
+@@ -1,5 +1,5 @@
+ #[derive(Debug, Clone)]
+ pub struct Retry {
+-    pub attempts: u32,
++    pub attempts: u8,
+     pub delay_ms: u64,
+ }
+@@ -9,5 +9,5 @@ impl Default for Retry {
+         Self {
+             attempts: 3,
+-            delay_ms: 500,
++            delay_ms: 1000,
+         }
+     }

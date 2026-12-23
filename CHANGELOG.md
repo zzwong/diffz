@@ -9,6 +9,9 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Check a local findings report against a Git comparison with
+  `diffz --inspect --git . --findings FILE`. Each finding includes its
+  exact location or a reason it could not be placed.
 - Review staged, unstaged and untracked edits together with **All changes**
   in Open source or `diffz --changes .`. A partially staged file appears once.
 - Install the diffz skill for Codex or Claude Code with `diffz skills install`

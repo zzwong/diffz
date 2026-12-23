@@ -317,6 +317,16 @@ impl SourceChoices for StoredChoices {
 }
 
 impl WorkbenchServices for Services {
+    fn check_findings_report(
+        &self,
+        snapshot: &Snapshot,
+        path: &Path,
+    ) -> std::result::Result<diffz_core::findings::Report, ServiceError> {
+        let bytes = read_bounded(path, diffz_core::findings::MAX_BYTES as u64)
+            .map_err(|error| ServiceError::from(format!("Cannot read findings report: {error}")))?;
+        Ok(diffz_core::findings::check(snapshot, &bytes)?)
+    }
+
     fn discover_video_decoder(
         &self,
         shutdown: &Cancellation,

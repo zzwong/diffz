@@ -223,6 +223,9 @@ Description tab, oldest first, each with its short SHA and subject.
   list is truncated. `--changes`, `--staged` and `--worktree` reviews have no
   commit range and show no commit list.
 
+To check a report from another tool against this comparison, see
+[Local findings reports](findings.md).
+
 ## Pull request artifacts
 
 On a GitHub pull request, choose **Artifacts** from the review overview menu
