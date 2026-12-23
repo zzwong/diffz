@@ -7,74 +7,45 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 ### Added
 
+- Review an Entire Change with its agent sessions and checkpoints in
+  **Sessions**. Select a checkpoint to filter **Files**. Files outside the
+  diff are listed separately. The panel shows up to ten indexed sessions
+  and flags incomplete history. Diffz keeps checkpoint details in memory
+  and never saves prompts or transcripts.
 - Start diffz with `--allow-entire-writes` to approve an Entire Change or
-  publish findings after reviewing a preview. The preview explains why each
-  draft stays local, even when none can be sent. Diffz checks the review
-  diff when Entire returns a null comparison base and distinguishes a moved
-  head from other approval conflicts. If a response is lost, **Reconcile**
-  checks the author and content on Entire without sending the review again.
-
-- GitHub pull request reviews have an **Artifacts** tab in the overview panel.
-  Choose **Show Artifacts** in the command palette to open it directly.
-  The tab loads pull request artifacts on demand through GitHub's REST API,
-  showing each artifact's type, author, timestamp, and commit match (**Current
-  commit**, **Other commit**, or **Unassociated**). Markdown artifacts render
-  inline through the guarded prose and attachment image pipeline (including
-  `github-production-user-asset-6210df.s3.amazonaws.com` redirects) with
-  revision switching keyed by artifact version, paginated history loading, and
-  bounded textual comparisons between revisions; interactive `embedded_html`
-  artifacts show metadata, optional inert plain-text source, and **Open on
-  GitHub** in the system browser.
-- Entire reviews list the checkpoints that touched the reviewed commits in the
-  Sessions tab, with agent, time, commit, session count, files touched and an
-  out-of-diff summary. Selecting a checkpoint narrows the Files tree to its
-  files, and touched diff files carry a subtle session badge. Checkpoint
-  metadata is read on demand and kept in memory; a permission refusal, missing
-  access or failed read says so plainly instead of claiming no agent work, and
-  no prompt, summary or transcript is retained or saved.
-- Local `--git` reviews list their commits, with an "Entire checkpoint" or
-  "Amp thread" chip on commits that carry those trailers. The files panel can
-  group files by commit, and "Open this commit" opens one commit on its own.
-- Entire reviews have a Sessions tab in the overview. It lists up to ten
-  agent sessions linked to the reviewed commits, with agent, model, last
-  activity and a copyable ID, and says whether the list is complete. Session
-  lines no longer appear in the Checks tab. "Open Change in Entire" opens the
-  Change on Entire, where the full session records live.
-- Explore changes through eight source-linked review lenses. Open **Show
-  Lenses** from the command palette or **Lenses** from the review overview
-  menu, and save switches across reviews with **Manage Lenses**. The lenses
-  cover **Permissions** (structured `Added`, `Removed` and `Changed` facts for
-  `.claude` settings and other agent configuration, with an inline patch
-  excerpt around the selected flag), **Dependencies** (`Cargo.lock` map and
-  table that follow selection across changed lockfiles, keep failed lockfiles
-  visible, and order multi-version crates numerically so `2.0.0` comes before
-  `10.0.0`), **Moved code** (with **Jump to Other End** from the lens, Files
-  tree, diff gutter, and command palette), **Noise** (folding lockfiles,
-  generated files, custom `generated_paths` globs editable in **Manage
-  Lenses**, and whitespace-only hunks, with **Show noise** and a trailing Noise
-  group in commit-grouped file lists), **Provenance** (commit-by-file matrix
-  with pinned commit headings that scrolls with keyboard movement and tracks
-  the selected cell, falls back to a list with a caption, is omitted in staged
-  and working-tree reviews, and offers an **Agent Commits Only** trailer
-  filter), **Public API** (top-level public functions in `lib.rs` and
-  `src/**/*.rs`, excluding `src/bin` and `tests.rs`, with impl methods and
-  nested `mod` functions outside the view; highlighting changed signature
-  tokens inline on one wrapped line and narrowing multiline signature result
-  ranges to the changed line so comments stay available), **CI workflows**
-  (GitHub Actions job prerequisites, switching between multiple changed
-  workflow files, keeping failed workflow files visible, and letting you pick
-  each added, removed or unchanged prerequisite link on its exact old or new
-  line for Open File and Comment), and **Database schema** (Prisma relations,
-  switching between multiple schema files, keeping valid models when another
-  model has an unknown type or missing target/key and showing the coverage
-  warning beside the valid graph, letting you select each changed field or
-  relation on its exact side and line, and falling back to the list in narrow
-  windows while keeping field and relation selection). Results link to their
-  source in the diff, support **View Patch**, move through results with the
-  arrow keys, Page Up/Down, Home and End, and restore scroll position and focus
-  when you return from the diff.
+  publish findings. The preview explains which drafts stay local. Diffz
+  verifies the reviewed head before sending. If the response is lost,
+  **Reconcile** checks Entire without sending the review again.
+- Open **Artifacts** on a GitHub pull request to read Markdown reports,
+  check which commit they cover, and compare revisions. For interactive
+  HTML, inspect the source as plain text or choose **Open on GitHub**.
+- Group files by commit in local `--git` reviews. Commits with an Entire
+  checkpoint or Amp thread show a badge. Choose **Open this commit** to
+  review one commit on its own.
+- Choose **Show Lenses** to explore a change from eight angles. Each result
+  links to the source diff. **Manage Lenses** saves your choices across
+  reviews.
+  - **Permissions** shows where a workflow or agent configuration requests
+    more access. Select a permission to see the patch around it.
+  - **Dependencies** compares package versions across changed `Cargo.lock`
+    files in a map and table.
+  - **Moved code** links both ends of a move. Choose **Jump to Other End**
+    from the lens, file tree, gutter, or command palette.
+  - **Noise** folds lockfiles, generated files, and whitespace-only hunks.
+    Set your own `generated_paths` patterns or choose **Show noise**.
+  - **Provenance** maps commits to files in a local comparison. **Agent
+    Commits Only** filters by commit trailer.
+  - **Public API** highlights changes to top-level public Rust functions.
+    It reads `lib.rs` and library sources under `src/`, skipping methods
+    and functions inside inline modules.
+  - **CI workflows** shows which GitHub Actions jobs depend on each other.
+    Select a dependency to open or comment on the relevant line.
+  - **Database schema** shows Prisma models and relations. Fields and
+    relations link to the changed lines, even in the narrow list view.
 
 ### Changed
 
@@ -100,7 +71,6 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   for the full review controls. Narrow readers keep the
   gutter controls. In **Comments**, choose **All** and expand **Stale
   findings** to see earlier feedback grouped by code version.
-
 - Upgrade to GPUI Kit 1.0.0 with standalone GPUI 0.3.0, fixing glyph and
   atlas cache leaks, recovering from GPU out-of-memory errors, and moving
   macOS to the stock backend without the custom fork. X11 key repeat now
