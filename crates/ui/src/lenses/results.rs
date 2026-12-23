@@ -657,9 +657,7 @@ impl Workbench {
             let mut v = v.borrow_mut();
             v.reveal(p.clone());
             if exact {
-                let mut end = p.clone();
-                end.line = range.unwrap().2;
-                v.selection = Some(SourceSelection { start: p, end });
+                v.select_source_lines(p, range.unwrap().2);
             }
         }
         if !exact && let Some((_, line, _)) = range {

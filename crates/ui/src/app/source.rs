@@ -699,6 +699,7 @@ impl Workbench {
         if self.panel == Panel::Themes || panel == Panel::Themes {
             self.panel_focus = self.panel_focus.clone().tab_stop(panel == Panel::Themes);
         }
+        self.review_revealed_lines = false;
         self.panel = panel;
     }
     pub(crate) fn reveal_source_choice(&self) {
@@ -1275,9 +1276,15 @@ impl Workbench {
         {
             self.select_file(first, cx);
         }
-        self.status = match &self.checkpoints.session_filter {
-            Some(id) => format!("Showing files touched by checkpoint {id}."),
-            None => "Checkpoint filter cleared.".into(),
+        // The pinned tree already identifies the filter and has a Clear action.
+        // A second status row would move the reader each time the filter changes.
+        self.status = if self.files_visible {
+            String::new()
+        } else {
+            match &self.checkpoints.session_filter {
+                Some(id) => format!("Showing files touched by checkpoint {id}."),
+                None => "Checkpoint filter cleared.".into(),
+            }
         };
         cx.notify();
     }

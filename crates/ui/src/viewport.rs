@@ -766,11 +766,18 @@ impl Viewport {
         Some(point)
     }
     pub fn select_source_line(&mut self, point: SourcePoint) {
+        let line = point.line;
+        self.select_source_lines(point, line);
+    }
+
+    /// Include the text of the last line, even for a multi-line selection.
+    pub(crate) fn select_source_lines(&mut self, point: SourcePoint, last: u32) {
         let mut end = point.clone();
+        end.line = last;
         end.byte_column = self
             .snapshot
             .file(&self.file)
-            .and_then(|f| f.line(point.side, point.line))
+            .and_then(|f| f.line(point.side, last))
             .map_or(0, |r| r.text().len());
         self.selection = Some(SourceSelection { start: point, end });
         self.hunk_target = None;

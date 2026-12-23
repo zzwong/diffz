@@ -252,10 +252,19 @@ pub struct CheckpointRow {
     pub session_count: Option<u32>,
 }
 
+/// Display metadata from the pinned commit range, kept only while the review is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointCommit {
+    pub sha: String,
+    pub subject: Option<String>,
+}
+
 /// The bounded result of an on-demand checkpoint read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointReport {
     pub status: CheckpointStatus,
+    /// In provider order, including commits with no listed checkpoint.
+    pub commits: Vec<CheckpointCommit>,
     pub rows: Vec<CheckpointRow>,
 }
 
@@ -263,6 +272,7 @@ impl CheckpointReport {
     pub fn unavailable(reason: impl Into<String>) -> Self {
         Self {
             status: CheckpointStatus::Unavailable(reason.into()),
+            commits: vec![],
             rows: vec![],
         }
     }
@@ -270,6 +280,7 @@ impl CheckpointReport {
     pub fn inaccessible() -> Self {
         Self {
             status: CheckpointStatus::Inaccessible,
+            commits: vec![],
             rows: vec![],
         }
     }

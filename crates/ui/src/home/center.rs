@@ -1,7 +1,6 @@
 use super::state::{
-    HomeNav, HomeRow, briefing_visible, build_home_rows, check_status, clamp_selection,
-    format_relative_age, format_relative_iso, needs_github_signin, now_unix_secs,
-    pending_outbox_count, row_marks, session_status,
+    HomeNav, HomeRow, check_status, clamp_selection, format_relative_age, format_relative_iso,
+    needs_github_signin, now_unix_secs, pending_outbox_count, row_marks, session_status,
 };
 use crate::app::{Panel, Workbench};
 use crate::design::{
@@ -34,26 +33,64 @@ pub(super) fn command_line(text: &'static str, skin: Skin, ground: Ground) -> Di
 }
 
 impl Workbench {
-    pub(crate) fn home_center(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Use the active viewport only. Visiting Home must never open a
+    /// repository or fetch a pull request to populate the resume strip.
+    fn resume_excerpt(&self, id: &diffz_core::domain::SnapshotId) -> Option<AnyElement> {
+        let active = self.active.as_ref().filter(|a| &a.snapshot.id == id)?;
+        let view = self.viewport.as_ref()?.borrow();
+        let point = view
+            .selection
+            .as_ref()
+            .map(|range| &range.end)
+            .or_else(|| view.anchor.as_ref().map(|anchor| &anchor.point))?;
+        if point.snapshot != *id || point.file != view.file || point.line == 0 {
+            return None;
+        }
+        let file = active.snapshot.file(&point.file)?;
+        let hunk = &file.hunks[file.range_hunk(point.side, point.line, point.line)?];
+        let target = hunk
+            .rows
+            .iter()
+            .position(|row| row.number(point.side) == Some(point.line))?;
+        let skin = self.skin();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(SPACE_4)
+                .min_w_0()
+                .child(
+                    div()
+                        .ty(Ty::Caption)
+                        .text_color(skin.muted)
+                        .truncate()
+                        .child(format!(
+                            "{} · {}",
+                            file.display_path(),
+                            point.side.span(point.line, point.line)
+                        )),
+                )
+                .child(crate::design::patch_excerpt(
+                    "resume-excerpt",
+                    hunk,
+                    target,
+                    skin,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn home_center(
+        &self,
+        rows: &[(Option<&'static str>, HomeRow)],
+        briefing: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let skin = self.skin();
         let ground = Ground::Base;
         let query = self.home.omnibox_input.read(cx).value().to_string();
         let detected = self.services.detect(query.trim());
-        let rows = build_home_rows(
-            &self.home.nav,
-            &query,
-            &self.settings.home,
-            &self.home.cache,
-            &self.recent,
-            &self.home.local_summaries,
-        );
         let now = now_unix_secs();
-        let (brief_on, _) = briefing_visible(
-            self.settings.home.show_briefing,
-            self.home.briefing_overlay_open,
-            f32::from(window.viewport_size().width),
-        );
-
         let toprow = div()
             .flex()
             .min_w_0()
@@ -97,14 +134,16 @@ impl Workbench {
                     )
                     .child(self.home.customize_anchor.probe()),
             )
-            .child(
-                button("home-top-briefing", "Briefing", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(ground)
-                    .selected(brief_on)
-                    .tooltip("Show or hide the briefing · I")
-                    .on_click(cx.listener(|a, _, w, c| a.toggle_home_briefing(w, c))),
-            );
+            .when_some(briefing, |d, brief_on| {
+                d.child(
+                    button("home-top-briefing", "Briefing", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(ground)
+                        .selected(brief_on)
+                        .tooltip("Show or hide the briefing · I")
+                        .on_click(cx.listener(|a, _, w, c| a.toggle_home_briefing(w, c))),
+                )
+            });
 
         let fresh_of = |id: &diffz_core::domain::SnapshotId| {
             self.home.freshness.get(id).filter(|f| f.newer_available)
@@ -208,7 +247,12 @@ impl Workbench {
                 let total = self.recent.len();
                 let mut actions = div().flex().items_center().gap(SPACE_8).child(
                     button("home-resume-top", "Resume", skin)
-                        .on(ground)
+                        .style(if fresh.is_none() {
+                            ButtonStyle::Primary
+                        } else {
+                            ButtonStyle::Neutral
+                        })
+                        .on(Ground::Surface)
                         .on_click(cx.listener(move |a, _, _, c| {
                             a.open(OpenRequest::Resume(top_id.clone()), false, c);
                         })),
@@ -217,7 +261,7 @@ impl Workbench {
                     actions = actions.child(
                         button("home-open-latest-top", "Open Latest", skin)
                             .style(ButtonStyle::Primary)
-                            .on(ground)
+                            .on(Ground::Surface)
                             .on_click(cx.listener(move |a, _, _, c| {
                                 a.open(req.clone(), false, c);
                             })),
@@ -226,7 +270,7 @@ impl Workbench {
                 actions = actions.child(
                     button("home-continue-all", format!("All {total}"), skin)
                         .style(ButtonStyle::Quiet)
-                        .on(ground)
+                        .on(Ground::Surface)
                         .on_click(cx.listener(|a, _, _, c| {
                             a.home.nav = HomeNav::Continue;
                             a.home.selected = 0;
@@ -235,20 +279,42 @@ impl Workbench {
                         })),
                 );
                 notices.push(
-                    notice(
-                        "home-continue-strip",
-                        NoticeTone::Accent,
-                        if details.is_empty() {
-                            top.title.clone()
-                        } else {
-                            format!("{} · {}", top.title, details.join(" · "))
-                        },
-                        skin,
-                    )
-                    .title("Pick up where you left off")
-                    .on(ground)
-                    .action(actions)
-                    .into_any_element(),
+                    div()
+                        .id("home-continue-strip")
+                        .flex()
+                        .flex_col()
+                        .gap(SPACE_8)
+                        .p(SPACE_12)
+                        .bg(skin.surface)
+                        .rounded(crate::design::RADIUS_LG)
+                        .border_1()
+                        .border_color(skin.border)
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACE_8)
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().ty(Ty::Heading).truncate().child(top.title))
+                                        .child(
+                                            div()
+                                                .ty(Ty::Caption)
+                                                .text_color(skin.muted)
+                                                .truncate()
+                                                .child(details.join(" · ")),
+                                        ),
+                                )
+                                .child(actions),
+                        )
+                        .children(self.resume_excerpt(&top.id))
+                        .into_any_element(),
                 );
             }
 
@@ -260,7 +326,7 @@ impl Workbench {
                         .child(section_heading("home-signin-heading", "Connect GitHub", skin).on(ground).first())
                         .child(empty(
                             "home-signin-note",
-                            "diffz reads pull requests through the gh CLI. Run gh auth login in a terminal, then check again. Nothing is written without a preview.",
+                            "Run this command in a terminal to see pull requests and starred repositories, then check again.",
                             skin,
                             ground,
                         ))
@@ -283,7 +349,7 @@ impl Workbench {
                                 )
                                 .child(
                                     button("home-recheck-health", "Check Again", skin)
-                                        .style(ButtonStyle::Primary)
+                                        .style(if self.recent.is_empty() { ButtonStyle::Primary } else { ButtonStyle::Neutral })
                                         .on(ground)
                                         .on_click(cx.listener(|a, _, _, c| {
                                             a.refresh_home_health(c);
@@ -291,10 +357,10 @@ impl Workbench {
                                         })),
                                 ),
                         )
-                        .child(section_heading("home-samples-heading", "Works without an account", skin).on(ground))
+                        .child(section_heading("home-samples-heading", "Try a sample", skin).on(ground))
                         .child(empty(
                             "home-samples-note",
-                            "Local repositories, patch files and offline sample diffs need no account.",
+                            "Samples, local repositories and patch files work offline.",
                             skin,
                             ground,
                         ))
@@ -454,7 +520,7 @@ impl Workbench {
 
         let selected_ix = clamp_selection(self.home.selected, rows.len());
         let mut section_counts: HashMap<&'static str, usize> = HashMap::new();
-        for (section, _) in &rows {
+        for (section, _) in rows {
             if let Some(section) = section {
                 *section_counts.entry(*section).or_default() += 1;
             }

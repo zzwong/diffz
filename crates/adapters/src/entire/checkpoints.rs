@@ -4,7 +4,9 @@
 //! inaccessible storage, never as an empty list or proof that no work happened.
 use super::discussions::cursor_valid;
 use super::*;
-use diffz_core::review_details::{CheckpointReport, CheckpointRow, CheckpointStatus};
+use diffz_core::review_details::{
+    CheckpointCommit, CheckpointReport, CheckpointRow, CheckpointStatus,
+};
 use std::collections::HashSet;
 
 pub(super) const MAX_COMMITS: usize = 250;
@@ -65,6 +67,7 @@ impl EntireReader {
 
         // Step B: collect the commits in the pinned range.
         let mut commits = HashSet::new();
+        let mut timeline = Vec::new();
         let mut commits_capped = false;
         let mut token: Option<String> = None;
         let mut seen_tokens = BTreeSet::new();
@@ -92,17 +95,19 @@ impl EntireReader {
                 }
                 HttpOutcome::Ok(raw) => raw,
             };
-            let (shas, next) = match read_commit_page(&raw) {
+            let (page_commits, next) = match read_commit_page(&raw) {
                 Ok(page) => page,
                 Err(reason) => return Ok(CheckpointReport::unavailable(reason)),
             };
-            for sha in shas {
-                let sha = sha.to_ascii_lowercase();
+            for commit in page_commits {
+                let sha = commit.sha.to_ascii_lowercase();
                 if !commits.contains(&sha) && commits.len() >= MAX_COMMITS {
                     commits_capped = true;
                     break;
                 }
-                commits.insert(sha);
+                if commits.insert(sha) {
+                    timeline.push(commit);
+                }
             }
             if commits_capped {
                 break;
@@ -158,6 +163,7 @@ impl EntireReader {
                 capped_at,
                 commits_capped_at,
             },
+            commits: timeline,
             rows,
         })
     }
@@ -254,7 +260,9 @@ fn read_status(raw: &[u8]) -> std::result::Result<StatusAccess, String> {
     }
 }
 
-fn read_commit_page(raw: &[u8]) -> std::result::Result<(Vec<String>, Option<String>), String> {
+fn read_commit_page(
+    raw: &[u8],
+) -> std::result::Result<(Vec<CheckpointCommit>, Option<String>), String> {
     let value: Value = serde_json::from_slice(raw).map_err(|_| UNSUPPORTED_COMMITS.to_string())?;
     let object = value.as_object().ok_or(UNSUPPORTED_COMMITS)?;
     let rows = match object.get("commits") {
@@ -262,7 +270,7 @@ fn read_commit_page(raw: &[u8]) -> std::result::Result<(Vec<String>, Option<Stri
         Some(Value::Null) => &[],
         _ => return Err(UNSUPPORTED_COMMITS.into()),
     };
-    let mut shas = Vec::with_capacity(rows.len());
+    let mut commits = Vec::with_capacity(rows.len());
     for row in rows {
         let raw = match row {
             Value::String(text) => text.as_str(),
@@ -275,7 +283,15 @@ fn read_commit_page(raw: &[u8]) -> std::result::Result<(Vec<String>, Option<Stri
         if !commit_id(raw) {
             return Err(UNSUPPORTED_COMMITS.into());
         }
-        shas.push(raw.to_owned());
+        let subject = row
+            .get("message")
+            .and_then(Value::as_str)
+            .and_then(|message| message.lines().next())
+            .and_then(|line| bounded_field(line, 120));
+        commits.push(CheckpointCommit {
+            sha: raw.to_owned(),
+            subject,
+        });
     }
     let next = match object
         .get("nextPageToken")
@@ -290,7 +306,7 @@ fn read_commit_page(raw: &[u8]) -> std::result::Result<(Vec<String>, Option<Stri
         Some(Value::String(_)) | Some(Value::Null) | None => None,
         _ => return Err(UNSUPPORTED_COMMITS.into()),
     };
-    Ok((shas, next))
+    Ok((commits, next))
 }
 
 // None means the list itself reported a loss of access after the status read.
@@ -420,6 +436,7 @@ mod tests {
                 capped_at: capped.then_some(CHECKPOINT_LIMIT),
                 commits_capped_at: None,
             },
+            commits: vec![],
             rows,
         }
     }
@@ -559,12 +576,14 @@ mod tests {
     fn commit_pages_read_both_token_spellings_and_validate_shas() {
         let sha = "a".repeat(40);
         let raw = serde_json::to_vec(&json!({
-            "commits": [{"sha": sha}],
+            "commits": [{"sha": sha, "message":"Fix the build\n\nPrivate details"}, sha],
             "next_page_token": "next"
         }))
         .unwrap();
-        let (shas, next) = read_commit_page(&raw).unwrap();
-        assert_eq!(shas, [sha]);
+        let (page, next) = read_commit_page(&raw).unwrap();
+        assert_eq!(page[0].sha, sha);
+        assert_eq!(page[0].subject.as_deref(), Some("Fix the build"));
+        assert_eq!(page[1].subject, None);
         assert_eq!(next.as_deref(), Some("next"));
         assert!(read_commit_page(br#"{"commits":[{"sha":"HEAD"}]}"#).is_err());
     }
@@ -591,6 +610,7 @@ mod tests {
                 capped_at: None,
                 commits_capped_at: None,
             },
+            commits: vec![],
             rows: rows.clone(),
         };
         let annotations = available.file_annotations(&snapshot);
@@ -607,6 +627,7 @@ mod tests {
         ] {
             let failed = CheckpointReport {
                 status,
+                commits: vec![],
                 rows: rows.clone(),
             };
             assert!(failed.file_annotations(&snapshot).is_empty());

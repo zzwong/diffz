@@ -41,9 +41,7 @@ impl Workbench {
     pub(super) fn reader_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let pinned = self.files_visible;
-        // With the context panel open the toolbar spans both panes. Preserve
-        // the full lane between their splitters, including for a floating panel.
-        let framed = !self.inspector_visible;
+        let framed = !self.floating_inspector(window);
         let inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
             80.
         } else {
@@ -147,7 +145,10 @@ impl Workbench {
                         .when(!pinned, |d| d.pl(SPACE_8))
                         .pr(SPACE_8)
                         .when(framed, |d| d.pt(SPACE_8))
-                        .child(toolbar),
+                        .child(toolbar)
+                        .when(self.review_dock(window).is_some(), |d| {
+                            d.child(self.review_backdrop(cx))
+                        }),
                 ),
             );
         div()

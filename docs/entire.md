@@ -199,8 +199,11 @@ read from Entire. You must confirm the preview in the window to publish.
   Findings gate. On a GitHub mirror, findings go to Entire only and do not
   appear on the GitHub pull request.
 
-Choose **Continue to Review**. Check the account, repository, revision and
-text before confirming. File comments require a file at the reviewed head.
+On wide windows, select a local draft in **Review preview** to see its
+source beside the summary. Choose **Continue…** (**Continue to Review** in
+narrow windows). Check the account, repository, revision and text before
+confirming. In a wide window, **Back to drafts** returns to the diff without
+sending anything. File comments require a file at the reviewed head.
 Lines and ranges must be on the new side of one hunk. The preview lists drafts
 that stay local and explains why. If all drafts stay local, add a summary or
 a finding on the reviewed head before you can confirm.
@@ -465,8 +468,9 @@ usable; cancelling the overall load still cancels it.
 Change detail's `url` when Entire supplies an HTTPS link on the review's host,
 and the Change address otherwise.
 
-Under **Sessions**, select a row in **Checkpoints** to filter **Files** to
-the paths that checkpoint touched. Select the row again or choose **Clear**
+Under **Sessions**, **Checkpoints** groups activity by commit. Select a
+checkpoint to filter **Files** to the paths it touched. Select a path under
+the checkpoint to jump to it. Select the checkpoint again or choose **Clear**
 in the sidebar to remove the filter. Diffz lists paths outside the diff
 separately. A **session** badge means a checkpoint touched that file. A
 missing badge does not rule out unrecorded work.

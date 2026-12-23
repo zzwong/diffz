@@ -14,8 +14,8 @@ use diffz_core::{
     commits::COMMIT_LIMIT,
     domain::ProviderId,
     review_details::{
-        AgentSessions, Check, CheckCollection, CheckpointStatus, ReviewNotice, SessionCoverage,
-        is_checkpoint_annotation, short_timestamp, visible_markdown,
+        AgentSessions, Check, CheckCollection, CheckpointReport, CheckpointStatus, ReviewNotice,
+        SessionCoverage, is_checkpoint_annotation, short_timestamp, visible_markdown,
     },
 };
 use gpui_kit::{prelude::*, *};
@@ -306,7 +306,13 @@ impl Workbench {
             return Vec::new();
         };
         let mut out = Vec::new();
+        out.extend(self.checkpoints_section(active, cx));
         if let Some(sessions) = &active.snapshot.overview.sessions {
+            out.push(
+                section_heading("sessions-heading", "Recorded sessions", skin)
+                    .count(sessions.rows.len().to_string())
+                    .into_any_element(),
+            );
             out.push(self.session_coverage(sessions));
             let rows = sessions.rows.iter().enumerate().map(|(index, row)| {
                 let when = match (&row.last_activity_at, &row.started_at) {
@@ -319,7 +325,7 @@ impl Workbench {
                     row.agent.clone().unwrap_or("Unknown agent".into()),
                     skin,
                 )
-                .on(FRAMED)
+                .on(on)
                 .detail(format!(
                     "{} · {}",
                     row.model.clone().unwrap_or("Unknown model".into()),
@@ -330,7 +336,7 @@ impl Workbench {
                         ("session-action", index),
                         button(("session-copy", index), "Copy ID", skin)
                             .style(ButtonStyle::Quiet)
-                            .on(FRAMED)
+                            .on(on)
                             .a11y_label("Copy session ID")
                             .tooltip(row.id.clone())
                             .copies(row.id.clone())
@@ -345,7 +351,7 @@ impl Workbench {
                     // together leave the agent's name no room in a narrow panel.
                     item = item.chips([div()
                         .ty(Role::Caption)
-                        .text_color(skin.ink(Ink::Muted, skin.ground(FRAMED)))
+                        .text_color(skin.ink(Ink::Muted, skin.ground(on)))
                         .child(when)]);
                 }
                 item
@@ -353,12 +359,13 @@ impl Workbench {
             if !sessions.rows.is_empty() {
                 out.push(
                     card("sessions", "Sessions", skin)
+                        .flat()
                         .rows(rows)
                         .into_any_element(),
                 );
             }
         }
-        out.extend(self.checkpoints_section(active, cx));
+
         if self.entire_change_url().is_some() {
             out.push(
                 active
@@ -426,6 +433,12 @@ impl Workbench {
                     capped_at,
                     commits_capped_at,
                 } => {
+                    out.push(
+                        section_heading("checkpoint-heading", "Checkpoints", skin)
+                            .count(report.rows.len().to_string())
+                            .first()
+                            .into_any_element(),
+                    );
                     let capped = capped_at.is_some() || commits_capped_at.is_some();
                     if capped && let Some(line) = report.status_line() {
                         out.push(
@@ -445,122 +458,175 @@ impl Workbench {
                         );
                     }
                     if !report.rows.is_empty() {
-                        let paths: Vec<String> = active
-                            .snapshot
-                            .patch
-                            .files
-                            .iter()
-                            .map(|file| file.display_path())
-                            .collect();
-                        let diff: std::collections::HashSet<&str> =
-                            paths.iter().map(String::as_str).collect();
-                        let rows = report.rows.iter().enumerate().map(|(index, row)| {
-                            let scoped = self.scoped();
-                            let selected = !scoped
-                                && self.checkpoints.session_filter.as_deref()
-                                    == Some(row.id.as_str());
-                            let agent = row.agent.clone().unwrap_or_else(|| "Unknown agent".into());
-                            let sha: String = row.commit.chars().take(7).collect();
-                            let in_diff: Vec<&str> = row
-                                .files
-                                .iter()
-                                .map(String::as_str)
-                                .filter(|path| diff.contains(path))
-                                .collect();
-                            let files_line = if in_diff.is_empty() {
-                                if row.files.is_empty() {
-                                    "No listed files".into()
-                                } else {
-                                    format!(
-                                        "{} outside diff",
-                                        diffz_core::plural::count(row.files.len(), "file", "files")
-                                    )
-                                }
-                            } else {
-                                let preview = in_diff
-                                    .iter()
-                                    .take(2)
-                                    .copied()
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                if in_diff.len() > 2 {
-                                    format!(
-                                        "{} · {preview} +{}",
-                                        diffz_core::plural::count(in_diff.len(), "file", "files"),
-                                        in_diff.len() - 2
-                                    )
-                                } else {
-                                    format!(
-                                        "{} · {preview}",
-                                        diffz_core::plural::count(in_diff.len(), "file", "files")
-                                    )
-                                }
-                            };
-                            let sessions = row
-                                .session_count
-                                .map(|n| {
-                                    format!(
-                                        "{} · ",
-                                        diffz_core::plural::count(
-                                            n as usize, "session", "sessions"
-                                        )
-                                    )
-                                })
-                                .unwrap_or_default();
-                            let id = row.id.clone();
-                            let mut item = list_row(("checkpoint", index), agent, skin)
-                                .on(FRAMED)
-                                .current(selected)
-                                .detail(format!("{sha} · {sessions}{files_line}"))
-                                .tooltip(format!("Checkpoint {}", row.id));
-                            if !scoped {
-                                item = item.on_click(cx.listener(move |a, _, _, c| {
-                                    a.filter_checkpoint(Some(id.clone()), c)
-                                }));
-                            }
-                            if let Some(at) = row.created_at.as_deref() {
-                                item = item.chips([chip(
-                                    ("checkpoint-time", index),
-                                    short_timestamp(at),
-                                    None,
-                                    skin,
-                                    FRAMED,
-                                )]);
-                            }
-                            item
-                        });
-                        out.push(
-                            card("checkpoints", "Checkpoints", skin)
-                                .rows(rows)
-                                .into_any_element(),
-                        );
-                        let outside = report.files_outside_diff(&diff);
-                        if !outside.is_empty() {
-                            const SHOWN: usize = 6;
-                            let listed = outside
-                                .iter()
-                                .take(SHOWN)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            let text = if outside.len() > SHOWN {
-                                format!(
-                                    "Outside this diff: {listed} +{} more",
-                                    outside.len() - SHOWN
-                                )
-                            } else {
-                                format!("Outside this diff: {listed}")
-                            };
-                            out.push(
-                                note("checkpoints-outside-diff", text, skin, on)
-                                    .test_support()
-                                    .into_any_element(),
-                            );
-                        }
+                        out.extend(self.checkpoint_timeline(active, report, cx));
                     }
                 }
             },
         }
+        out
+    }
+
+    fn checkpoint_timeline(
+        &self,
+        active: &crate::app::Active,
+        report: &CheckpointReport,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let skin = self.skin();
+        let on = Ground::Surface;
+        let mut out = vec![];
+        let paths: Vec<String> = active
+            .snapshot
+            .patch
+            .files
+            .iter()
+            .map(|file| file.display_path())
+            .collect();
+        let diff: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+        let mut timeline = card("checkpoints", "Checkpoints", skin).flat();
+        // Keep the original checkpoint indices as stable targets even when the provider
+        // lists commits and checkpoints in different orders.
+        let mut by_commit = std::collections::HashMap::new();
+        for (index, row) in report.rows.iter().enumerate() {
+            by_commit
+                .entry(row.commit.to_ascii_lowercase())
+                .or_insert_with(Vec::new)
+                .push((index, row));
+        }
+        for (i, commit) in report.commits.iter().enumerate() {
+            let sha: String = commit.sha.chars().take(7).collect();
+            let rows = by_commit
+                .remove(&commit.sha.to_ascii_lowercase())
+                .unwrap_or_default();
+            let title = commit.subject.as_deref().unwrap_or(&sha);
+            let mut heading = list_row(("checkpoint-commit", i), title.to_owned(), skin)
+                .on(on)
+                .leading(
+                    gpui_kit::component::Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal)
+                        .size(crate::design::ICON_SIZE),
+                )
+                .tooltip(format!("{title} · {}", commit.sha));
+            if commit.subject.is_some() {
+                heading = heading.tail(sha);
+            }
+            if rows.is_empty() {
+                heading = heading.detail("No listed checkpoint");
+            }
+            timeline = timeline.row(heading);
+            for (index, row) in rows {
+                let time = row
+                    .created_at
+                    .as_deref()
+                    .map(short_timestamp)
+                    .unwrap_or_default();
+                let scoped = self.scoped();
+                let selected =
+                    !scoped && self.checkpoints.session_filter.as_deref() == Some(row.id.as_str());
+                let agent = row.agent.clone().unwrap_or_else(|| "Unknown agent".into());
+
+                let in_diff: Vec<&str> = row
+                    .files
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|path| diff.contains(path))
+                    .collect();
+                let files_line = if in_diff.is_empty() {
+                    if row.files.is_empty() {
+                        "No listed files".into()
+                    } else {
+                        format!(
+                            "{} outside diff",
+                            diffz_core::plural::count(row.files.len(), "file", "files")
+                        )
+                    }
+                } else {
+                    diffz_core::plural::count(in_diff.len(), "file", "files")
+                };
+                let sessions = row
+                    .session_count
+                    .map(|n| {
+                        format!(
+                            "{} · ",
+                            diffz_core::plural::count(n as usize, "session", "sessions")
+                        )
+                    })
+                    .unwrap_or_default();
+                let id = row.id.clone();
+                let mut item = list_row(("checkpoint", index), agent, skin)
+                    .on(on)
+                    .current(selected)
+                    .detail(format!("{sessions}{files_line}"))
+                    .tooltip(format!("Checkpoint {}", row.id));
+                if !scoped {
+                    item = item.on_click(
+                        cx.listener(move |a, _, _, c| a.filter_checkpoint(Some(id.clone()), c)),
+                    );
+                }
+                if !time.is_empty() {
+                    item = item.tail(time);
+                }
+                timeline = timeline.row(div().pl(SPACE_12).child(item));
+                if selected {
+                    for (n, path) in in_diff.iter().take(10).enumerate() {
+                        let Some(file_index) = paths.iter().position(|p| p == *path) else {
+                            continue;
+                        };
+                        let file_id = active.snapshot.patch.files[file_index].id.clone();
+                        let current = active.view.selected_file.as_ref() == Some(&file_id);
+                        timeline = timeline.row(
+                            div().pl(SPACE_12).child(
+                                list_row(
+                                    format!("checkpoint-file-{index}-{n}"),
+                                    (*path).to_owned(),
+                                    skin,
+                                )
+                                .path()
+                                .current(current)
+                                .on_click(cx.listener(
+                                    move |a, _, _, c| {
+                                        a.select_file(file_id.clone(), c);
+                                        c.notify();
+                                    },
+                                )),
+                            ),
+                        );
+                    }
+                }
+                if selected && in_diff.len() > 10 {
+                    timeline = timeline.row(note(
+                        ("more-files", i),
+                        format!("{} more in Files", in_diff.len() - 10),
+                        skin,
+                        on,
+                    ));
+                }
+            }
+        }
+        out.push(timeline.into_any_element());
+        let outside = report.files_outside_diff(&diff);
+        if !outside.is_empty() {
+            const SHOWN: usize = 6;
+            let listed = outside
+                .iter()
+                .take(SHOWN)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let text = if outside.len() > SHOWN {
+                format!(
+                    "Outside this diff: {listed} +{} more",
+                    outside.len() - SHOWN
+                )
+            } else {
+                format!("Outside this diff: {listed}")
+            };
+            out.push(
+                note("checkpoints-outside-diff", text, skin, on)
+                    .test_support()
+                    .into_any_element(),
+            );
+        }
+
         out
     }
 

@@ -631,7 +631,9 @@ impl Workbench {
             self.checkpoints.session_filter.clone().and_then(|id| {
                 let report = self.checkpoints_complete()?;
                 let row = report.rows.iter().find(|row| row.id == id)?;
-                Some(row.agent.clone().unwrap_or_else(|| "Unknown agent".into()))
+                let agent = row.agent.as_deref().unwrap_or("Unknown agent");
+                let sha = row.commit.chars().take(7).collect::<String>();
+                Some(format!("{agent} · {sha}"))
             })
         } else {
             None
@@ -919,7 +921,7 @@ impl Workbench {
                                 .flex_1()
                                 .min_w_0()
                                 .text_ellipsis()
-                                .child(format!("Only files in session: {agent}")),
+                                .child(format!("Checkpoint · {agent}")),
                         )
                         .child(
                             button("session-filter-clear", "Clear", skin)

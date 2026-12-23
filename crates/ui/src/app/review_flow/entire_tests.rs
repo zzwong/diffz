@@ -288,6 +288,34 @@ fn approval_head_moved(cx: &mut TestAppContext, scenario: &str, posts: usize) {
 }
 
 #[gpui_kit::test]
+fn draft_navigation_preserves_the_review_and_does_not_prepare_a_send(cx: &mut TestAppContext) {
+    let (dir, app, visual) = setup(cx, true, false);
+    visual.update(|w, cx| {
+        draw(w, cx);
+        assert!(app.read(cx).review_dock(w).is_some());
+        assert!(!app.read(cx).review_revealed_lines);
+        w.click(("preview-draft", 0usize), cx);
+        assert!(app.read(cx).review_revealed_lines);
+        draw(w, cx);
+        let a = app.read(cx);
+        let view = a.viewport.as_ref().unwrap().borrow();
+        let range = view.selection.as_ref().unwrap();
+        assert_eq!(
+            (range.start.line, range.end.line, range.start.side),
+            (1, 2, Side::Right)
+        );
+        assert!(a.panel == Panel::Preview && a.review_preview.is_none());
+    });
+    visual.simulate_resize(size(px(900.), px(620.)));
+    visual.update(|w, cx| {
+        draw(w, cx);
+        assert!(app.read(cx).review_dock(w).is_none());
+        assert!(w.try_find("freeze").is_some());
+    });
+    assert!(!dir.path().join("posts").exists());
+}
+
+#[gpui_kit::test]
 fn skipped_only_preview_explains_each_draft_without_creating_an_operation(cx: &mut TestAppContext) {
     let (dir, app, visual) = setup(cx, true, false);
     visual.update(|w, cx| {
@@ -321,6 +349,27 @@ fn skipped_only_preview_explains_each_draft_without_creating_an_operation(cx: &m
             assert!(!a.busy);
             assert!(a.services.outbox().unwrap().is_empty());
         });
+    });
+    assert!(!dir.path().join("posts").exists());
+}
+
+#[gpui_kit::test]
+fn back_to_drafts_discards_confirmation_without_sending(cx: &mut TestAppContext) {
+    let (dir, app, visual) = setup(cx, true, false);
+    visual.update(|w, cx| {
+        app.update(cx, |a, _| a.verdict = Verdict::Approve);
+        draw(w, cx);
+        w.click("freeze", cx);
+    });
+    visual.run_until_parked();
+    visual.update(|w, cx| {
+        draw(w, cx);
+        assert!(w.try_find("publish-exact").is_some());
+        w.click("back-to-drafts", cx);
+        draw(w, cx);
+        assert!(app.read(cx).review_preview.is_none());
+        assert!(w.try_find("publish-exact").is_none());
+        assert!(w.try_find(("preview-draft", 0usize)).is_some());
     });
     assert!(!dir.path().join("posts").exists());
 }

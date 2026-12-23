@@ -188,7 +188,8 @@ impl Workbench {
                         app.home.hydrated_once = true;
                         let len = app.home_rows(cx).len();
                         app.home.selected = clamp_selection(app.home.selected, len);
-                        if !app.loading
+                        if app.showing_home
+                            && !app.loading
                             && (!app.home.cache.inbox.is_empty()
                                 || !app.home.cache.starred.is_empty())
                         {
@@ -458,7 +459,14 @@ impl Workbench {
         cx.notify();
     }
 
+    fn offer_briefing(&self, empty: bool) -> bool {
+        self.home.nav != HomeNav::Inbox || !state::needs_github_signin(&self.home.health) || !empty
+    }
+
     pub(crate) fn toggle_home_briefing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.offer_briefing(self.home_rows(cx).is_empty()) {
+            return;
+        }
         if f32::from(window.viewport_size().width) < 1100.0 {
             self.home.briefing_overlay_open = !self.home.briefing_overlay_open;
             if self.home.briefing_overlay_open {
@@ -530,7 +538,12 @@ impl Workbench {
             self.home.briefing_overlay_open,
             f32::from(window.viewport_size().width),
         );
+        let rows = self.home_rows(cx);
+        let offer_briefing = self.offer_briefing(rows.is_empty());
+        let show_brief = show_brief && offer_briefing;
+        let skin = self.skin();
         let mut row = div()
+            .bg(skin.reader_rail().surface)
             .track_focus(&self.home.focus)
             .relative()
             .h_flex()
@@ -541,12 +554,27 @@ impl Workbench {
         if self.home.rail_visible {
             row = row.child(self.home_rail(cx));
         }
-        row = row.child(self.home_center(window, cx));
+        let mut workspace = div()
+            .h_flex()
+            .items_stretch()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(skin.base)
+            .border_1()
+            .border_color(skin.border)
+            .rounded(crate::design::RADIUS_LG)
+            .overflow_hidden()
+            .mr(crate::design::SPACE_8)
+            .mb(crate::design::SPACE_8)
+            .when(!self.home.rail_visible, |d| d.ml(crate::design::SPACE_8))
+            .child(self.home_center(&rows, offer_briefing.then_some(show_brief), cx));
         if show_brief && !overlay {
-            row = row.child(self.home_briefing(false, window, cx));
+            workspace = workspace.child(self.home_briefing(false, &rows, cx));
         }
+        row = row.child(workspace);
         if show_brief && overlay {
-            row = row.child(self.home_briefing(true, window, cx));
+            row = row.child(self.home_briefing(true, &rows, cx));
         }
         if self.home.customize_open {
             row = row.child(self.home_customize_popover(window, cx));

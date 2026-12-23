@@ -230,7 +230,9 @@ fn wrapped_disclosure_is_a_floor_not_a_saved_height(cx: &mut TestAppContext) {
     let (app, v) = open(cx, &body, blobs.clone());
     let mat = ("description-image", 0usize);
     let narrow = size(px(255.), px(268.));
-    let wide = size(px(375.), px(375.));
+    // The docked panel also reserves the workspace margin and its hairline.
+    let side = px(375.) - crate::design::SPACE_8 - px(1.);
+    let wide = size(side, side);
     v.update(|w, cx| {
         first_picture(w, cx);
         assert_eq!(w.find(mat).bounds().size, narrow);

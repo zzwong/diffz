@@ -55,13 +55,18 @@ pub(crate) enum ScrollTarget {
 }
 
 impl Workbench {
+    // Reading beside a draft must not turn the file or move focus out of the form.
+    fn scroll_beside_form(&self, window: &Window) -> bool {
+        (self.panel == Panel::Line && self.thread_root.is_none())
+            || self.review_dock(window).is_some()
+    }
+
     pub(crate) fn allow_inertia(&self, window: &Window, cx: &App) -> bool {
         CLIENT_INERTIA
             && motion::for_input(window, cx) != Motion::Off
             && !self.showing_home
             && self.media.viewer.is_none()
-            && (self.panel == Panel::None
-                || (self.panel == Panel::Line && self.thread_root.is_none()))
+            && (self.panel == Panel::None || self.scroll_beside_form(window))
     }
 
     /// Drop release velocity, not direct finger input or a pending view save.
@@ -89,8 +94,8 @@ impl Workbench {
                 event.delta
             );
         }
-        let floating = self.panel == Panel::Line && self.thread_root.is_none();
-        if self.panel != Panel::None && !floating {
+        let beside_form = self.scroll_beside_form(window);
+        if self.panel != Panel::None && !beside_form {
             return;
         }
         let font = self
@@ -136,7 +141,7 @@ impl Workbench {
 
         let mut turn = None;
         // A file turn would move focus out of the form and change its source.
-        if floating {
+        if beside_form {
             self.gesture.reset_boundary();
         } else if y.abs() > x.abs() && y.abs() > 0.1 {
             let edge = match &target {

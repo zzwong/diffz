@@ -845,6 +845,29 @@ fn the_palette_opens_empty_every_time(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn local_review_keeps_its_summary_without_offering_to_send(cx: &mut TestAppContext) {
+    let (app, visual) = rooted_workbench(cx);
+    visual.simulate_resize(size(px(1344.), px(840.)));
+    visual.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.install(opened("a.rs", "new"), vec![], cx);
+            a.showing_home = false;
+            a.command(Command::Preview, w, cx);
+        });
+        w.render_frame(cx);
+    });
+    visual.simulate_keystrokes("a b c");
+    visual.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("freeze").is_none());
+        w.click("local-review-done", cx);
+        let a = app.read(cx);
+        assert!(a.panel == Panel::None);
+        assert_eq!(a.active.as_ref().unwrap().view.review_summary, "abc");
+    });
+}
+
+#[gpui_kit::test]
 fn tab_leaves_the_review_summary_instead_of_indenting_it(cx: &mut TestAppContext) {
     let (app, cx) = rooted_workbench(cx);
     cx.update(|window, cx| {
@@ -861,4 +884,81 @@ fn tab_leaves_the_review_summary_instead_of_indenting_it(cx: &mut TestAppContext
         assert_eq!(summary.value().as_ref(), "ac");
         assert!(summary.focus_handle(cx).is_focused(window));
     });
+}
+
+#[gpui_kit::test]
+fn signed_out_empty_inbox_ignores_briefing_shortcut(cx: &mut TestAppContext) {
+    let (app, visual) = rooted_workbench(cx);
+    for width in [900., 1344.] {
+        visual.simulate_resize(size(px(width), px(840.)));
+        visual.update(|w, cx| {
+            app.update(cx, |a, cx| {
+                a.showing_home = true;
+                a.home.nav = crate::home::state::HomeNav::Inbox;
+                a.home.health = vec![diffz_core::home::ProviderHealth {
+                    tool: "gh".into(),
+                    status: diffz_core::home::ToolStatus::Unauthenticated,
+                    detail: String::new(),
+                    fix_command: None,
+                }];
+                let pref = a.settings.home.show_briefing;
+                a.toggle_home_briefing(w, cx);
+                assert_eq!(pref, a.settings.home.show_briefing);
+                assert!(!a.home.briefing_overlay_open);
+            })
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn source_scrolls_beside_review_but_not_behind_sheet(cx: &mut TestAppContext) {
+    let (app, visual) = rooted_workbench(cx);
+    for width in [900., 1344.] {
+        visual.simulate_resize(size(px(width), px(840.)));
+        visual.update(|w, cx| {
+            app.update(cx, |a, cx| {
+                let mut review = opened("a.rs", "new");
+                let patch = format!(
+                    "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,120 @@\n-old\n{}",
+                    "+more\n".repeat(120)
+                );
+                review.snapshot = diffz_core::domain::Snapshot::new(
+                    "a.rs".into(),
+                    diffz_core::patch::parse_patch(patch.as_bytes(), Default::default()).unwrap(),
+                    None,
+                    vec![],
+                );
+                a.install(review, vec![], cx);
+                a.showing_home = false;
+                a.command(Command::Preview, w, cx);
+            });
+            w.render_frame(cx);
+            w.render_frame(cx);
+        });
+        let line = |a: &Workbench| {
+            a.viewport
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .anchor
+                .as_ref()
+                .unwrap()
+                .point
+                .line
+        };
+        let before = visual.update(|_, cx| line(app.read(cx)));
+        let position = gpui_kit::point(px(530.), px(350.));
+        visual.simulate_mouse_move(position, None, Default::default());
+        visual.simulate_event(gpui_kit::ScrollEvent {
+            position,
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-280.))),
+            ..Default::default()
+        });
+        visual.update(|w, cx| {
+            w.render_frame(cx);
+            let a = app.read(cx);
+            assert!(a.panel == Panel::Preview);
+            assert_eq!(line(a) > before, width > 1000.);
+        });
+    }
 }

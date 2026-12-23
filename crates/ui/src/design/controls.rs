@@ -288,6 +288,7 @@ pub struct Button {
     at_text_edge: bool,
     label: Option<SharedString>,
     icon: Option<Icon>,
+    tile: bool,
     a11y_label: Option<SharedString>,
     tooltip: Option<SharedString>,
     tooltip_clearance: Pixels,
@@ -330,6 +331,7 @@ impl Button {
             at_text_edge: false,
             label,
             icon: None,
+            tile: false,
             a11y_label: None,
             tooltip: None,
             tooltip_clearance: px(0.),
@@ -343,6 +345,12 @@ impl Button {
             focus: None,
             shown: Shown::Live,
         }
+    }
+
+    /// A picture above the label, with the same focus and click target.
+    pub(crate) fn source_tile(mut self, icon: impl Into<Icon>) -> Self {
+        self.tile = true;
+        self.icon(icon)
     }
 
     /// Tracks focus with `handle`, so the caller can focus the button.
@@ -496,7 +504,9 @@ impl Button {
         } else {
             (colors.fill, colors.ink)
         };
-        let icon_size = if icon_only {
+        let icon_size = if self.tile {
+            CONTROL_HEIGHT
+        } else if icon_only {
             ICON_SIZE
         } else {
             ICON_SIZE_SMALL
@@ -512,6 +522,9 @@ impl Button {
             .items_center()
             .justify_center()
             .gap(SPACE_6)
+            .when(self.tile, |d| {
+                d.flex_col().h(ROW_HEIGHT_TWO_LINE + SPACE_20).w(px(120.))
+            })
             .when(icon_only, |d| d.w(CONTROL_HEIGHT))
             .when(!icon_only, |d| {
                 d.px(if self.style == ButtonStyle::Quiet {

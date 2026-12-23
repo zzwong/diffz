@@ -53,6 +53,97 @@ impl Workbench {
         }
     }
 
+    fn review_drafts(&self, body: &mut Vec<AnyElement>, skin: Skin, cx: &mut Context<Self>) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        let mut list = div().flex().flex_col().gap(design::SPACE_4);
+        let mut count = 0;
+        for (i, draft) in active
+            .drafts
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| !d.published)
+        {
+            count += 1;
+            let path = active.snapshot.file(&draft.file).map(|f| f.display_path());
+            let title = path.as_deref().unwrap_or("Source").to_string();
+            let place = if draft.is_file_level() {
+                "File".to_string()
+            } else {
+                draft.side.span(draft.start_line, draft.line)
+            };
+            let selected = self.viewport.as_ref().is_some_and(|view| {
+                let view = view.borrow();
+                view.file == draft.file
+                    && draft.snapshot == active.snapshot.id
+                    && view.selection.as_ref().is_some_and(|s| {
+                        s.start.side == draft.side
+                            && s.start.line == draft.start_line
+                            && s.end.line == draft.line
+                    })
+            });
+            let mut item = list_row(("preview-draft", i), title, skin)
+                .current(selected)
+                .tooltip(crate::review_panels::preview(&draft.body, 500))
+                .on(ON)
+                .path()
+                .tail(place)
+                .detail(crate::review_panels::preview(&draft.body, 180));
+            if path.is_some() && draft.snapshot == active.snapshot.id && !self.busy {
+                let id = draft.id.clone();
+                item = item.on_click(cx.listener(move |a, _, _, c| {
+                    a.reveal_review_draft(&id, c);
+                }));
+            }
+            list = list.child(item);
+        }
+        if count > 0 {
+            body.push(
+                section_label(
+                    "preview-drafts",
+                    diffz_core::plural::count(count, "local draft", "local drafts"),
+                    skin,
+                    ON,
+                )
+                .into_any_element(),
+            );
+            body.push(list.into_any_element());
+        }
+    }
+
+    fn reveal_review_draft(&mut self, id: &diffz_core::domain::DraftId, cx: &mut Context<Self>) {
+        let Some(active) = self.active.as_ref() else {
+            return;
+        };
+        let Some(draft) = active
+            .drafts
+            .iter()
+            .find(|d| &d.id == id && !d.published && d.snapshot == active.snapshot.id)
+        else {
+            return;
+        };
+        let point = diffz_core::domain::SourcePoint {
+            snapshot: draft.snapshot.clone(),
+            file: draft.file.clone(),
+            side: draft.side,
+            line: draft.start_line,
+            byte_column: 0,
+        };
+        let last = draft.line;
+        self.review_revealed_lines = point.line > 0;
+        self.select_file(point.file.clone(), cx);
+        if point.line > 0
+            && let Some(view) = self.viewport.as_ref()
+        {
+            let mut view = view.borrow_mut();
+            view.active_search = None;
+            view.reveal(point.clone());
+            view.select_source_lines(point, last);
+        }
+        cx.notify();
+    }
+
     pub(super) fn preview_panel(
         &self,
         body: &mut Vec<AnyElement>,
@@ -60,6 +151,7 @@ impl Workbench {
         skin: Skin,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let docked = self.review_dock(window).is_some();
         // In the summary box Enter starts a new line, so the footer names no Enter action there.
         let in_summary = self
             .summary_input
@@ -75,12 +167,11 @@ impl Workbench {
             }
             .into_any_element()
         };
-        if self
+        let target = self
             .active
             .as_ref()
-            .and_then(|a| a.snapshot.remote.as_ref())
-            .is_some_and(|t| t.compare.is_some())
-        {
+            .and_then(|a| a.snapshot.remote.as_ref());
+        if target.is_some_and(|t| t.compare.is_some()) {
             body.push(
                 notice(
                     "preview-compare",
@@ -91,18 +182,13 @@ impl Workbench {
                 .on(ON)
                 .into_any_element(),
             );
+            if docked {
+                self.review_drafts(body, skin, cx);
+            }
             return Some(footer());
         }
-        let provider = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.remote.as_ref())
-            .and_then(|t| self.services.provider(&t.provider));
-        let entire = self
-            .active
-            .as_ref()
-            .and_then(|a| a.snapshot.remote.as_ref())
-            .is_some_and(|t| t.provider == ProviderId::ENTIRE);
+        let provider = target.and_then(|t| self.services.provider(&t.provider));
+        let entire = target.is_some_and(|t| t.provider == ProviderId::ENTIRE);
         let off = entire && !self.services.writes_enabled_for(&ProviderId::ENTIRE);
         if let Some(reason) = provider
             .as_ref()
@@ -116,11 +202,7 @@ impl Workbench {
                     .on(ON)
                     .into_any_element(),
             );
-            if let Some((rules, target)) = provider.as_ref().zip(
-                self.active
-                    .as_ref()
-                    .and_then(|active| active.snapshot.remote.as_ref()),
-            ) {
+            if let Some((rules, target)) = provider.as_ref().zip(target) {
                 let address = rules.reopen_address(target);
                 if address.starts_with("https://") {
                     body.push(
@@ -135,6 +217,7 @@ impl Workbench {
                     );
                 }
             }
+            if docked {self.review_drafts(body,skin,cx);}
             return Some(footer());
         }
         if let Some(note) = provider
@@ -147,17 +230,19 @@ impl Workbench {
                     .into_any_element(),
             );
         }
-        body.push(
-            div()
-                .ty(Ty::Body)
-                .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
-                .child(if entire {
-                    "Choose an action and review exactly what will go to Entire."
-                } else {
-                    "Write a review summary. Inspect all comments before you publish."
-                })
-                .into_any_element(),
-        );
+        if !docked && target.is_some() {
+            body.push(
+                div()
+                    .ty(Ty::Body)
+                    .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
+                    .child(if entire {
+                        "Choose an action and review exactly what will go to Entire."
+                    } else {
+                        "Write a review summary. Inspect all comments before you publish."
+                    })
+                    .into_any_element(),
+            );
+        }
         let pending = self
             .active
             .as_ref()
@@ -208,46 +293,95 @@ impl Workbench {
                 )
                 .into_any_element(),
         );
+        if docked {
+            self.review_drafts(body, skin, cx);
+        }
+        if target.is_none() {
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(design::SPACE_8)
+                    .child(
+                        super::caption("This review stays on this device.", skin)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        button("local-review-done", "Done", skin)
+                            .on(ON)
+                            .style(ButtonStyle::Primary)
+                            .on_click(cx.listener(|a, _, w, c| {
+                                a.command(crate::commands::Command::Cancel, w, c)
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         let prepared = matches!(self.review_preview, Some(ReviewPreview::Ready(_)));
-        let mut prepare = button("freeze", "Continue to Review", skin)
-            .style(if prepared {
-                ButtonStyle::Neutral
+        let back = self.review_preview.is_some() && self.review_dock_space(window).is_some();
+        let mut prepare = button(
+            if back { "back-to-drafts" } else { "freeze" },
+            if back {
+                "Back to drafts"
+            } else if docked {
+                "Continue…"
             } else {
-                ButtonStyle::Primary
-            })
-            .on(ON)
-            .reason_beside();
+                "Continue to Review"
+            },
+            skin,
+        )
+        .style(if prepared || back {
+            ButtonStyle::Neutral
+        } else {
+            ButtonStyle::Primary
+        })
+        .on(ON)
+        .reason_beside();
         prepare = if self.busy {
             prepare.disabled("Working…")
+        } else if back {
+            prepare.on_click(cx.listener(|a, _, w, c| {
+                a.review_preview = None;
+                a.status.clear();
+                a.summary_input.read(c).focus_handle(c).focus(w, c);
+                c.notify();
+            }))
         } else {
             prepare.on_click(cx.listener(|a, _, _, c| a.prepare(c)))
         };
-        body.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(design::SPACE_8)
-                .child(
-                    div()
-                        .flex_1()
-                        .ty(Ty::Caption)
-                        .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
-                        .child(match pending {
-                            _ if entire && self.verdict_in_force() == Verdict::Approve => {
-                                "Approval leaves all draft findings local.".to_owned()
-                            }
-                            _ if entire => {
-                                "Add a summary, findings, or both. Check which drafts stay local."
-                                    .to_owned()
-                            }
-                            0 => "Nothing local yet; only the summary forms the review".to_owned(),
-                            1 => "1 local comment is part of the review".to_owned(),
-                            n => format!("{n} local comments join the review"),
-                        }),
-                )
-                .child(prepare)
-                .into_any_element(),
-        );
+        let action = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(design::SPACE_8)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .ty(Ty::Caption)
+                    .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
+                    .child(match pending {
+                        _ if entire && self.verdict_in_force() == Verdict::Approve => {
+                            "Approval leaves all draft findings local.".to_owned()
+                        }
+                        _ if entire => {
+                            "Add a summary, findings, or both. Check which drafts stay local."
+                                .to_owned()
+                        }
+                        _ if docked => "Confirm before sending.".to_owned(),
+                        0 => "Nothing local yet; only the summary forms the review".to_owned(),
+                        1 => "1 local comment is part of the review".to_owned(),
+                        n => format!("{n} local comments join the review"),
+                    }),
+            )
+            .child(prepare)
+            .into_any_element();
+        if docked {
+            return Some(action);
+        }
+        body.push(action);
         if let Some(ReviewPreview::LocalOnly(drafts)) = &self.review_preview {
             body.push(
                 notice(

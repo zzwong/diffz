@@ -56,7 +56,7 @@ fn health_status(status: ToolStatus) -> Status {
 
 impl Workbench {
     pub(crate) fn home_rail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let skin = self.skin();
+        let skin = self.skin().reader_rail();
         let ground = Ground::Surface;
         let (inbox_total, needs_count, mine_count) =
             inbox_counts(&self.home.cache, self.settings.home.show_gitlab);
@@ -69,7 +69,16 @@ impl Workbench {
                        count: usize,
                        badge: Option<String>,
                        target: HomeNav| {
+            use gpui_kit::assets::IconName as Glyph;
+            let icon = match target {
+                HomeNav::Inbox => Glyph::Inbox,
+                HomeNav::Continue => Glyph::Clock,
+                HomeNav::NeedsReview => Glyph::List,
+                HomeNav::MyPrs => Glyph::GitPullRequest,
+                HomeNav::LocalGit | HomeNav::Repo { .. } => Glyph::GitBranch,
+            };
             let mut row = list_row(id, label, skin)
+                .leading(Icon::new(icon).size(crate::design::ICON_SIZE))
                 .current(self.home.nav == target)
                 .tail(count.to_string())
                 .on_click(cx.listener(move |a, _, _, c| {
@@ -451,8 +460,6 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
-            .border_r_1()
-            .border_color(skin.border)
             .child(nav)
             .child(scroll_col)
             .child(health_box)

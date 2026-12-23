@@ -33,12 +33,41 @@ impl PanelWidths {
 }
 
 impl Workbench {
-    pub(crate) fn inline_lenses(&self, window: &Window) -> bool {
+    /// Use the same space as the inspector while writing. The prepared
+    /// review still gets the full sheet for its provider-specific disclosures.
+    pub(crate) fn review_dock(&self, window: &Window) -> Option<Pixels> {
+        if self.review_preview.is_some() {
+            return None;
+        }
+        self.review_dock_space(window)
+    }
+
+    pub(crate) fn review_dock_space(&self, window: &Window) -> Option<Pixels> {
+        let width = f32::from(window.viewport_size().width);
+        let files = if self.files_visible {
+            self.files_width
+        } else {
+            0.
+        };
+        let dock = self.overview_width.clamp(380., 480.);
+        (self.panel == Panel::Preview
+            && !self.showing_home
+            && !self.scoped()
+            && width >= DOCK_WIDTH
+            && width - files - dock >= 410.)
+            .then(|| px(dock))
+    }
+
+    pub(crate) fn floating_inspector(&self, window: &Window) -> bool {
         !self.scoped()
             && self.inspector_visible
+            && f32::from(window.viewport_size().width) < DOCK_WIDTH
+    }
+
+    pub(crate) fn inline_lenses(&self, window: &Window) -> bool {
+        self.floating_inspector(window)
             && self.lenses.open
             && self.shown_kind() == crate::review_panels::ContextKind::Lenses
-            && f32::from(window.viewport_size().width) < DOCK_WIDTH
     }
 
     /// Resolve both panels before placing the diff, even on the first frame
@@ -69,9 +98,7 @@ impl Workbench {
                 self.clear_marker_hint();
             }
         }
-        !self.scoped()
-            && self.inspector_visible
-            && f32::from(window.viewport_size().width) < DOCK_WIDTH
+        self.floating_inspector(window)
     }
 
     fn panel_widths(

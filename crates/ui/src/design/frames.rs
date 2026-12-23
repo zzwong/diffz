@@ -691,6 +691,10 @@ impl AnchorSlot {
 
 enum Mode {
     Modal(Modal),
+    Docked {
+        width: Pixels,
+        bottom: Pixels,
+    },
     /// The whole window less [`FILL_MARGIN`] on every side.
     Fill,
     Anchored(AnchorSlot),
@@ -943,6 +947,13 @@ impl Overlay {
         }))
     }
 
+    /// Share a workspace edge with the source while retaining modal focus
+    /// and outside-click dismissal. The owner reserves the same width.
+    pub(crate) fn docked(mut self, width: Pixels, bottom: Pixels) -> Self {
+        self.mode = Mode::Docked { width, bottom };
+        self
+    }
+
     /// The card, as assistive technology sees it.
     pub fn card(&self) -> Stateful<Div> {
         self.entering_card(1.)
@@ -964,6 +975,7 @@ impl Overlay {
             .border_1()
             .border_color(skin.border);
         match &self.mode {
+            Mode::Docked { width, .. } => base.w(*width).h_full().rounded_br(RADIUS_LG),
             Mode::Modal(width) => base
                 .w_full()
                 .max_w(width.width())
@@ -1003,7 +1015,7 @@ impl RenderOnce for Overlay {
         }
         let esc = self.esc;
         let scope = self.focus.clone();
-        let modal = matches!(self.mode, Mode::Modal(_) | Mode::Fill);
+        let modal = matches!(self.mode, Mode::Modal(_) | Mode::Fill | Mode::Docked { .. });
         let floating = matches!(self.mode, Mode::Floating { .. });
         if floating && let Some(focus) = self.focus.clone() {
             // A multiline field binds Tab more specifically than the window root.
@@ -1107,6 +1119,26 @@ impl RenderOnce for Overlay {
             None => card.into_any_element(),
         };
         match self.mode {
+            Mode::Docked { width: _, bottom } => div()
+                .debug_selector(|| "review-dock".into())
+                .size_full()
+                .absolute()
+                .inset_0()
+                .block_mouse_except_scroll()
+                .flex()
+                .justify_end()
+                .pr(SPACE_8)
+                .pb(bottom)
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                    if let Some(dismiss) = &dismiss {
+                        dismiss(w, cx);
+                    }
+                    cx.stop_propagation();
+                })
+                .child(trapped(
+                    card.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                ))
+                .into_any_element(),
             Mode::Modal(_) | Mode::Fill => div()
                 .id(ElementId::NamedChild(
                     std::sync::Arc::new(self.id.clone()),
