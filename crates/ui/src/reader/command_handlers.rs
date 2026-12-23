@@ -98,6 +98,7 @@ impl Workbench {
                 Command::Open
                     | Command::Palette
                     | Command::Preview
+                    | Command::OpenFindings
                     | Command::Export
                     | Command::Keys
                     | Command::Themes
@@ -398,6 +399,15 @@ impl Workbench {
                 } else {
                     self.set_panel(Panel::Keys);
                     self.panel_focus.focus(window, cx);
+                }
+            }
+            Command::OpenFindings => {
+                if self.supports_reports() {
+                    self.set_panel(Panel::Findings);
+                    self.report_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
                 }
             }
             Command::Export => {

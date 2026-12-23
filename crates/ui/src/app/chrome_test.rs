@@ -833,6 +833,10 @@ fn a_command_that_cannot_run_stays_listed_and_says_why(cx: &mut TestAppContext) 
                 blocked(app, Command::OpenInEntire),
                 Some("This review is not an Entire Change.")
             );
+            assert_eq!(
+                blocked(app, Command::OpenFindings),
+                Some("Open a local Git comparison first.")
+            );
             assert_eq!(blocked(app, Command::Home), None);
             assert_eq!(blocked(app, Command::Themes), None);
             assert!(

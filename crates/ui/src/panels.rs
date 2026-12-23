@@ -86,6 +86,7 @@ impl Workbench {
             Panel::Themes => "Appearance",
             Panel::Palette => "Commands",
             Panel::Preview => "Review preview",
+            Panel::Findings => "Open findings report",
             Panel::Export => "Export context",
             Panel::Outbox => "Review outbox",
             Panel::None => "",
@@ -110,6 +111,41 @@ impl Workbench {
             Panel::Open => self.open_panel(&mut body, skin, cx),
             Panel::Palette => self.palette_panel(&mut body, skin, cx),
             Panel::Preview => self.preview_panel(&mut body, window, skin, cx),
+            Panel::Findings => {
+                body.push(
+                    caption(
+                        "Choose a local JSON report to check against this comparison.",
+                        skin,
+                    )
+                    .into_any_element(),
+                );
+                body.push(
+                    field("report-path", "Report path", &self.report_input, skin)
+                        .on(ON)
+                        .into_any_element(),
+                );
+                if let Some(error) = &self.report.error {
+                    body.push(
+                        notice("report-error", NoticeTone::Warning, error.clone(), skin)
+                            .on(ON)
+                            .into_any_element(),
+                    );
+                }
+                let action = button(
+                    "load-report",
+                    if self.report.task.is_some() {
+                        "Checking…"
+                    } else {
+                        "Open report"
+                    },
+                    skin,
+                )
+                .style(ButtonStyle::Primary)
+                .on(ON)
+                .on_click(cx.listener(|app, _, w, c| app.load_report(w, c)));
+                body.push(div().flex().justify_end().child(action).into_any_element());
+                None
+            }
             Panel::Export => self.export_panel(&mut body, skin, cx),
             Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
             Panel::Keys => {
@@ -135,7 +171,7 @@ impl Workbench {
             });
         }
         let width = match self.panel {
-            Panel::Palette | Panel::Open | Panel::Recent => Modal::Picker,
+            Panel::Palette | Panel::Open | Panel::Findings | Panel::Recent => Modal::Picker,
             _ => Modal::Sheet,
         };
         let this = cx.entity().downgrade();

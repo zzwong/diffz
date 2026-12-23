@@ -102,6 +102,17 @@ impl Render for Workbench {
             source = source.child(self.toolbar(f32::from(self.diff_pane_width(window)), cx).0);
         }
         let page = Ground::Base;
+        if reader && self.can_return_from_report() {
+            source = source.child(
+                div().h_flex().px(SPACE_12).py(SPACE_8).child(
+                    button("report-back", "Back to selection", skin)
+                        .style(ButtonStyle::Quiet)
+                        .on(page)
+                        .tooltip("Return to the original selection · Alt+Left")
+                        .on_click(cx.listener(|app, _, w, c| app.return_from_report(w, c))),
+                ),
+            );
+        }
         if self.finding() {
             let (index, hits) = self
                 .scope

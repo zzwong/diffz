@@ -21,6 +21,7 @@ mod description;
 mod evidence;
 #[cfg(test)]
 pub(crate) use evidence::evidence_rows;
+mod findings;
 mod item;
 pub(crate) use item::preview;
 mod kind;
@@ -110,10 +111,12 @@ impl Workbench {
             ContextKind::Comments => Some(self.comment_total()),
             ContextKind::Checks => overview.check_results().map(|v| v.checks.len()),
             ContextKind::Annotations => Some(
-                self.annotations
-                    .iter()
-                    .filter(|annotation| !is_checkpoint_annotation(annotation))
-                    .count(),
+                self.report.unplaced()
+                    + self
+                        .annotations
+                        .iter()
+                        .filter(|annotation| !is_checkpoint_annotation(annotation))
+                        .count(),
             ),
             ContextKind::Artifacts => match &self.artifacts.list {
                 crate::app::conversation::Load::Loaded(list) => Some(list.items.len()),
@@ -255,7 +258,11 @@ impl Workbench {
                     (self.evidence_tab(window, cx), Some(&active.evidence_list))
                 }
                 ContextKind::Checks => (self.checks_tab(cx), Some(&active.checks_list)),
-                ContextKind::Annotations => (self.annotations_tab(cx), None),
+                ContextKind::Annotations => {
+                    let mut body = self.report_panel(cx);
+                    body.extend(self.annotations_tab(cx));
+                    (body, Some(&active.annotations_list))
+                }
                 ContextKind::Lenses => (self.lens_navigation(cx), None),
                 ContextKind::Artifacts => {
                     (self.artifacts_tab(window, cx), Some(&active.artifacts_list))

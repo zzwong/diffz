@@ -9,6 +9,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Open a local findings report in **Annotations**. Follow a matching
+  finding into the diff and press Alt+Left to return to your selection.
 - Check a local findings report against a Git comparison with
   `diffz --inspect --git . --findings FILE`. Each finding includes its
   exact location or a reason it could not be placed.

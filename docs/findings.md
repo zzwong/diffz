@@ -4,6 +4,26 @@ Use a report from an external tool to see which findings match a local
 Git comparison. diffz reads the JSON file you choose. It never runs the
 tool, follows a path in the report or fetches a URL from it.
 
+## In the reader
+
+1. Open **Branches** or run `diffz --git . --base main --head HEAD`.
+2. In **Annotations** or the command palette, choose **Open findings report**.
+   Enter the absolute path to the JSON file.
+3. Pick a claim from the list or use **Previous** and **Next**. Use Page Up
+   and Page Down to read a long explanation.
+4. Choose **Show in diff** to select the matching lines. **Back to selection**
+   or Alt+Left returns to your original file, scroll position and selection.
+
+Claims without a match stay in the list with a reason. Only matched claims
+get gutter markers. On a narrow window, jumping closes the inspector so the
+code stays visible. Reopen **Annotations** to continue.
+
+**Remove** clears the report from this review. The report also clears when
+a new comparison loads. An unreadable replacement leaves the previous
+report in place.
+
+## In the terminal
+
 ```sh
 diffz --inspect --git . --base main --head HEAD --findings review.json
 ```

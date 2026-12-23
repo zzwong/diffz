@@ -115,6 +115,9 @@ impl Workbench {
                 .is_some_and(|v| v.borrow().selection.is_some())
         };
         match command {
+            Command::OpenFindings if !self.supports_reports() => {
+                Some("Open a local Git comparison first.")
+            }
             Command::ShowArtifacts if self.showing_home || !self.is_github_pr_review() => {
                 Some("Open a GitHub pull request first.")
             }
@@ -340,6 +343,28 @@ impl Workbench {
                 .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
         {
             self.submit_open(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.panel == Panel::Findings
+            && key == "enter"
+            && self
+                .report_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            self.load_report(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.panel == Panel::None
+            && key == "left"
+            && mods == Modifiers::alt()
+            && self.diff_focus.is_focused(window)
+            && self.can_return_from_report()
+        {
+            self.return_from_report(window, cx);
             cx.stop_propagation();
             return;
         }
