@@ -242,6 +242,9 @@ pub struct Viewport {
     pub family: String,
     pub selection: Option<SourceSelection>,
     pub active_search: Option<SourceSelection>,
+    // A lens or draft selects real text for copy and commenting, but points
+    // to whole lines. Only paint the row treatment while that range is intact.
+    linked_lines: Option<SourceSelection>,
     pub(crate) decorations: Arc<Highlights>,
     pending_highlight: Option<Arc<PendingHighlight>>,
     pub anchor: Option<ViewportAnchor>,
@@ -374,6 +377,7 @@ impl Viewport {
             family,
             selection: None,
             active_search: None,
+            linked_lines: None,
             decorations: Arc::new(Highlights::Full(HashMap::new())),
             pending_highlight: None,
             anchor,
@@ -402,6 +406,7 @@ impl Viewport {
         self.selection.clone()
     }
     pub fn select_at(&mut self, position: Point<Pixels>) -> Option<SourcePoint> {
+        self.linked_lines = None;
         self.hunk_target = None;
         if self.rows.is_whole() && self.whole_notice_hit(position) {
             self.clear_folds();
@@ -767,11 +772,31 @@ impl Viewport {
     }
     pub fn select_source_line(&mut self, point: SourcePoint) {
         let line = point.line;
-        self.select_source_lines(point, line);
+        self.select_lines(point, line);
+        self.linked_lines = None;
+    }
+
+    fn linked_lines(&self) -> Option<&SourceSelection> {
+        let selection = self.selection.as_ref()?;
+        self.linked_lines
+            .as_ref()
+            .filter(|target| target.start == selection.start && target.end == selection.end)
+    }
+
+    pub(crate) fn select_search_match(&mut self, selection: SourceSelection) {
+        self.linked_lines = None;
+        self.active_search = Some(selection.clone());
+        self.selection = Some(selection);
+    }
+
+    pub(crate) fn select_linked_lines(&mut self, point: SourcePoint, last: u32) {
+        self.select_lines(point, last);
+        self.linked_lines = self.selection.clone();
+        self.active_search = None;
     }
 
     /// Include the text of the last line, even for a multi-line selection.
-    pub(crate) fn select_source_lines(&mut self, point: SourcePoint, last: u32) {
+    fn select_lines(&mut self, point: SourcePoint, last: u32) {
         let mut end = point.clone();
         end.line = last;
         end.byte_column = self

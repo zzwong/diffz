@@ -15,5 +15,5 @@
 [[exception]]
 file = "viewport/paint.rs"
 kind = "opacity_literal"
-count = 5
-reason = "These quads blend a theme colour with the diff line beneath them: the context band wash, the selected line's wash, a dimmed release band, a dimmed line and the active search match. The diff reads the theme's raw colours (rule 10), so there is no solved fill to take the alpha from."
+count = 4
+reason = "These quads blend a theme colour with the diff line beneath them: the selected line's wash, a dimmed release band, a dimmed line and the active search match. The diff reads the theme's raw colours (rule 10), so there is no solved fill to take the alpha from."

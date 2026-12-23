@@ -150,16 +150,16 @@ impl Workbench {
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    let x = bounds.left();
-                    let end = bounds.right();
-                    let mid = x + bounds.size.width * 0.5;
+                    let x = bounds.left() + SPACE_8;
+                    let end = bounds.right() - SPACE_8;
+                    let mid = bounds.left() + bounds.size.width * 0.5;
                     let a = bounds.top() + px(45. + centers[0]);
                     let b = bounds.top() + px(45. + centers[1]);
                     let mut path = PathBuilder::stroke(px(2.));
                     path.move_to(point(x, a));
-                    path.cubic_bezier_to(point(end - px(2.), b), point(mid, a), point(mid, b));
+                    path.cubic_bezier_to(point(end, b), point(mid, a), point(mid, b));
                     path.move_to(point(end - px(8.), b - px(5.)));
-                    path.line_to(point(end - px(2.), b));
+                    path.line_to(point(end, b));
                     path.line_to(point(end - px(8.), b + px(5.)));
                     if let Ok(path) = path.build() {
                         window.paint_path(path, skin.accent)

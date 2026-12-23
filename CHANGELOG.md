@@ -78,6 +78,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Files, Lenses, and Sessions leave space between the current row and the
+  one under the pointer. Checkpoints group their files under the agent.
+  Following a lens or draft highlights whole lines so word changes stay
+  visible.
 - On wide windows, review drafts beside the diff. Select a draft to see its
   lines before continuing to the separate confirmation step. Lenses share
   the inspector, with a link back to the other end of a code move. Local
@@ -120,6 +124,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Opening the inspector keeps the diff aligned with the toolbar. The Files
+  divider ends at the rounded corner instead of extending below the diff.
 - Entire reviews report inaccessible checkpoint storage when the viewer
   lacks access or the app loses access while loading the list.
 - The Entire Change picker shows “branch unavailable” for a deleted branch.

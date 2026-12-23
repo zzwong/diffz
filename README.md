@@ -4,90 +4,71 @@ Review GitHub pull requests, GitLab merge requests, Entire Changes, patches
 and local Git diffs in a native desktop app for x86_64 Linux and Apple
 Silicon Macs running macOS 15 or later.
 
-[Install](#installing) · [Usage](#usage) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Publishing reviews](#publishing-reviews)
+**[Watch the demo · 40 seconds](https://zzwong.github.io/diffz/review.mp4)** · [Install](#installing) · [Usage](#usage) · [Keyboard shortcuts](docs/usage.md#keyboard-shortcuts-and-navigation) · [Publishing reviews](#publishing-reviews)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
   <img alt="An inline discussion below the retry loop in upload.rs. The author explains why a 403 stops the upload." src="docs/screenshot.png">
 </picture>
 
+## Features
+
+| Code and files | Review tools |
+| :--- | :--- |
+| **Unified or split view**<br>See word-level edits and syntax colouring in 19 languages. Wrap or scroll long lines. | **Inline discussions**<br>Read replies under the code. On wide screens, check drafts beside the diff. |
+| **[Lenses](docs/usage.md#lenses)**<br>Trace moved code, lockfile changes and workflow permissions. | **[Entire checkpoints](docs/entire.md)**<br>Filter the file tree to the files an agent touched in one checkpoint. |
+| **Rendered Markdown**<br>Compare versions side by side or stack them in unified view. | **[PR artifacts](docs/usage.md#pull-request-artifacts)**<br>Compare Markdown reports beside the diff or open interactive HTML on GitHub. |
+| **[Compare refs](docs/usage.md#comparing-two-refs)**<br>Compare any two GitHub or GitLab refs in a read-only review. | **Review snapshots**<br>Keep your place when new commits arrive. Switch snapshots when ready. |
+| **[Themes](docs/themes.md)**<br>Pick a light or dark theme or follow your Omarchy `colors.toml` palette. | **[Local drafts](#publishing-reviews)**<br>Preview before sending to GitHub, GitLab or Entire. Publishing is off by default. |
+
 ## Review walkthroughs
 
+Select a GIF to watch the same walkthrough at 60 fps.
+
 <details>
-<summary>Read a thread and mark a file reviewed · 11 seconds</summary>
+<summary>Read a reply and mark a file reviewed · 19 seconds</summary>
 
-The retry loop handles timeouts. Does it retry a 403 too? Expand the
-thread under the changed line to read the reply. Hide the sidebar, pick
-`src/error.rs` from **Files**, then choose **Mark Reviewed** to advance
-to the next file.
+Does the retry loop handle a 403? Expand the thread to read the reply.
+Hide the sidebar, pick `src/error.rs` from **Files**, then choose
+**Mark Reviewed** to advance to the next file.
 
-![An inline reply, the floating file picker and review progress advancing to one of four files](docs/reader.gif)
-
-[Download the inline review walkthrough (MP4)](docs/reader.mp4?raw=true)
+[![The author explains why a 403 stops the upload. Marking error.rs reviewed advances progress to one of four files.](docs/reader.gif)](https://zzwong.github.io/diffz/reader.mp4)
 
 </details>
 
 <details>
-<summary>Follow moved code between files · 6 seconds</summary>
+<summary>Filter files by Entire checkpoint · 20 seconds</summary>
 
-The release tag helper disappeared from `plan.rs`. Choose **Moved code**
-in [Lenses](docs/usage.md#lenses). Follow **Moved from** above the diff to
-see the original lines, then select the preview for `release.rs` to jump back.
+Open **Sessions** from **Description**. The Codex checkpoint narrows the five
+files to two. The Claude Code checkpoint shows three. **Clear** restores all
+five.
 
-![The Moved code lens switches between the deleted and added lines of release_tag](docs/moved-code.gif)
-
-[Download the moved code walkthrough (MP4)](docs/moved-code.mp4?raw=true)
+[![Switching checkpoints filters the file list to the workflow and tests, then to the Rust changes.](docs/entire.gif)](https://zzwong.github.io/diffz/entire.mp4)
 
 </details>
 
 <details>
-<summary>Review a workflow permission change · 14 seconds</summary>
+<summary>Follow moved code between files · 11 seconds</summary>
+
+Where did `release_tag` come from? Follow **Moved from** above the diff to
+see the original lines in `plan.rs`. Select the `release.rs` preview in
+**Moved code** to jump back.
+
+[![The Moved code lens switches between the deleted and added lines of release_tag.](docs/moved-code.gif)](https://zzwong.github.io/diffz/moved-code.mp4)
+
+</details>
+
+<details>
+<summary>Review workflow permissions · 21 seconds</summary>
 
 The release workflow now requests `contents: write`. Open **Permissions**
 in Lenses to compare it with the previous `read` access. Choose **Comment**
 to ask whether only the publish job needs write access. Open **Review**
 and select the draft to highlight the line beside it.
 
-![Drafting a comment beside Permissions and selecting it in Review to highlight line 8](docs/lenses.gif)
-
-[Download the permissions review walkthrough (MP4)](docs/lenses.mp4?raw=true)
+[![A draft about write access appears beside line 8 of the release workflow.](docs/lenses.gif)](https://zzwong.github.io/diffz/lenses.mp4)
 
 </details>
-
-<details>
-<summary>Trace a change to an Entire checkpoint · 12 seconds</summary>
-
-Read the Trail intent, then switch from **Description** to **Sessions**.
-Select a checkpoint under a commit to filter **Files**. In this sample
-[Entire](docs/entire.md) Change, the Codex checkpoint touches two files
-and the Claude Code checkpoint touches three. **Clear** brings back all
-five files.
-
-![Switching between two checkpoints filters the file list to the workflow and tests, then to the Rust changes](docs/entire.gif)
-
-[Download the Entire checkpoints walkthrough (MP4)](docs/entire.mp4?raw=true)
-
-</details>
-
-## Features
-
-- Read unified or split diffs with word-level changes, soft wrap and syntax
-  colouring in 19 languages. Select and scroll long lines without truncation.
-- Compare rendered Markdown side by side in split view or stacked in
-  unified view.
-- Use [Lenses](docs/usage.md#lenses) to trace dependencies to the lockfile,
-  follow moved code and inspect workflow permissions.
-- Open [PR artifacts](docs/usage.md#pull-request-artifacts) alongside the
-  diff. Read Markdown reports, compare revisions or open interactive HTML
-  on GitHub.
-- Compare two GitHub or GitLab refs in a
-  [read-only review](docs/usage.md#comparing-two-refs).
-- Keep your place as new commits arrive. **Refresh** offers a new snapshot
-  without replacing the one you're reviewing.
-- Save drafts locally. [Publishing](#publishing-reviews) to GitHub, GitLab
-  or Entire requires an explicit launch flag and a preview.
-- Choose a light or dark [theme](docs/themes.md), or follow changes to
-  your Omarchy `colors.toml` palette.
 
 ## Installing
 

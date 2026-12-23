@@ -1103,7 +1103,9 @@ fn a_narrow_pr_keeps_the_mode_and_gives_the_size_change_its_own_line(cx: &mut Te
         let mode = visual
             .debug_bounds("The file mode changed (100644 → 100755).")
             .expect("mode is visible even if a side fails");
-        assert_eq!(mode.size.width, px(332. - 32.));
+        // The inspector allocation includes the right edge. The left hairline
+        // and the two content insets come out of the remaining 332 px.
+        assert_eq!(mode.size.width, px(332. - 1. - 32.));
         let bytes = visual.debug_bounds("Size change: +3.3 KB");
         if title == "mode" {
             let dims = visual

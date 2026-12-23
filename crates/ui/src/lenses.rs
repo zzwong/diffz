@@ -1142,11 +1142,8 @@ impl Workbench {
         {
             let mut el = list_row(format!("lens-nav-{key}"), label, skin)
                 .current(self.lenses.open && self.lenses.page == key);
-            if !detail.is_empty() {
-                el = el.tooltip(detail.clone());
-            }
             if detail.chars().count() > 24 {
-                el = el.detail(detail);
+                el = el.wrapped_detail(detail);
             } else if !detail.is_empty() {
                 el = el.tail(detail)
             }
@@ -1183,6 +1180,7 @@ impl Workbench {
             div()
                 .h_flex()
                 .px(SPACE_8)
+                .py(SPACE_4)
                 .bg(skin.surface)
                 .overflow_hidden()
                 .child(

@@ -4,8 +4,8 @@ use crate::{
     commands::Command,
     design::{
         ButtonStyle, ListRow, NoticeTone, Role, SPACE_4, SPACE_8, SPACE_12, Status, TypeStyle as _,
-        button, card, chip, disclosure, list_row, markdown, note, notice, panel_empty,
-        panel_loading, section_heading, status_mark,
+        button, card, chip, disclosure, list_row, markdown, navigation_group, note, notice,
+        panel_empty, panel_loading, section_heading, status_mark,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
@@ -358,9 +358,8 @@ impl Workbench {
             });
             if !sessions.rows.is_empty() {
                 out.push(
-                    card("sessions", "Sessions", skin)
-                        .flat()
-                        .rows(rows)
+                    navigation_group("sessions", "Sessions")
+                        .children(rows)
                         .into_any_element(),
                 );
             }
@@ -483,7 +482,7 @@ impl Workbench {
             .map(|file| file.display_path())
             .collect();
         let diff: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let mut timeline = card("checkpoints", "Checkpoints", skin).flat();
+        let mut timeline = navigation_group("checkpoints", "Checkpoints").gap(SPACE_12);
         // Keep the original checkpoint indices as stable targets even when the provider
         // lists commits and checkpoints in different orders.
         let mut by_commit = std::collections::HashMap::new();
@@ -512,7 +511,7 @@ impl Workbench {
             if rows.is_empty() {
                 heading = heading.detail("No listed checkpoint");
             }
-            timeline = timeline.row(heading);
+            let mut group = div().flex().flex_col().gap(SPACE_4).child(heading);
             for (index, row) in rows {
                 let time = row
                     .created_at
@@ -565,7 +564,7 @@ impl Workbench {
                 if !time.is_empty() {
                     item = item.tail(time);
                 }
-                timeline = timeline.row(div().pl(SPACE_12).child(item));
+                group = group.child(div().pl(SPACE_12).child(item));
                 if selected {
                     for (n, path) in in_diff.iter().take(10).enumerate() {
                         let Some(file_index) = paths.iter().position(|p| p == *path) else {
@@ -573,8 +572,8 @@ impl Workbench {
                         };
                         let file_id = active.snapshot.patch.files[file_index].id.clone();
                         let current = active.view.selected_file.as_ref() == Some(&file_id);
-                        timeline = timeline.row(
-                            div().pl(SPACE_12).child(
+                        group = group.child(
+                            div().pl(SPACE_12 * 2.).child(
                                 list_row(
                                     format!("checkpoint-file-{index}-{n}"),
                                     (*path).to_owned(),
@@ -593,7 +592,7 @@ impl Workbench {
                     }
                 }
                 if selected && in_diff.len() > 10 {
-                    timeline = timeline.row(note(
+                    group = group.child(note(
                         ("more-files", i),
                         format!("{} more in Files", in_diff.len() - 10),
                         skin,
@@ -601,6 +600,7 @@ impl Workbench {
                     ));
                 }
             }
+            timeline = timeline.child(group);
         }
         out.push(timeline.into_any_element());
         let outside = report.files_outside_diff(&diff);

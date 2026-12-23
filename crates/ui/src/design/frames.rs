@@ -1077,7 +1077,7 @@ impl RenderOnce for Overlay {
             .flex()
             .flex_col()
             .when(modal, |d| d.p(SPACE_16).gap(self.modal_gap))
-            .when(floating, |d| d.px(SPACE_12).py(SPACE_6).gap(SPACE_8))
+            .when(floating, |d| d.px(SPACE_12).py(SPACE_8).gap(SPACE_8))
             .children(children);
         if self.header && (modal || floating) {
             let mut header = super::panel_header("overlay-header", self.title.clone(), self.skin)
@@ -1102,7 +1102,7 @@ impl RenderOnce for Overlay {
                 div()
                     .flex_shrink_0()
                     .px(if floating { SPACE_12 } else { SPACE_16 })
-                    .py(if floating { SPACE_4 } else { SPACE_8 })
+                    .py(if floating { SPACE_6 } else { SPACE_8 })
                     .border_t_1()
                     .border_color(self.skin.border)
                     .child(footer),

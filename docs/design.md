@@ -149,6 +149,11 @@ ring for focus. Avoid decorative leading stripes, partial borders and inset
 shadows that follow a rounded corner. Lines in a map connect actual items.
 Keep a text view of the same relationships and a signed diff within reach.
 
+Leave 4 px between destinations in Sessions and Lenses. Group a checkpoint
+with its files by indentation. Reserve separators for distinct sections.
+The dense file tree keeps the full row as a hit target and insets the fill
+by 1 px at the top and bottom.
+
 A row can be current and under the cursor at once. Then the cursor look wins
 and the row keeps Semibold. Hover is the `control_hover` fill. Focus is the
 ring. None of these depends on animation. ListRow checks the title, detail
@@ -898,6 +903,10 @@ the diff uses unified rows until it has room again. If two number columns
 would crowd out the marker or the first tab stop, the old number sits above
 the new one. Each still selects its own side. Changing the layout keeps the
 selection on its source side, including the byte columns at both ends.
+
+Following a lens or draft tints the target rows on the selected side.
+Keep the range available to copy or comment on. Text selection and search
+use the exact character bounds again as soon as they take over.
 
 A conversation adds a stop at its end. A report adds one stop on the last
 line of its range in the diff on its side, even if that line is offscreen.

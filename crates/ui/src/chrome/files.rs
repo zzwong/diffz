@@ -1,8 +1,8 @@
 use crate::{
     app::{Panel, Workbench},
     design::{
-        ButtonStyle, FileIcon, ICON_SIZE_SMALL, ROW_HEIGHT, Role as Ty, SPACE_2, SPACE_4, SPACE_8,
-        SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors, toggle,
+        ButtonStyle, CONTROL_HEIGHT, FileIcon, ICON_SIZE_SMALL, ROW_HEIGHT, Role as Ty, SPACE_2,
+        SPACE_4, SPACE_8, SPACE_12, TypeStyle, button, chip, field, icon_chip, row_colors, toggle,
         with_pointer_tooltip,
     },
     icons::AppIcon,
@@ -176,30 +176,47 @@ pub(super) fn file_row(
         .h_flex()
         .items_center()
         .gap(if compact { SPACE_4 } else { SPACE_8 })
-        .rounded(crate::design::RADIUS_FULL)
         .cursor_pointer()
-        .when_some(colors.fill, |d, fill| d.bg(fill))
-        .when_some(colors.hover, |d, hover| d.hover(move |s| s.bg(hover)))
-        .on_click(move |_, window, cx| activate(window, cx))
+        // Keep the whole row clickable, including the gap between adjacent fills.
+        .relative()
+        .group("file-row")
         .child(
             div()
-                .h_flex()
-                .items_center()
-                .gap(SPACE_2)
-                .text_color(muted)
-                .child(match row.icon {
-                    Some(icon) => style.draw(icon, muted, skin).into_any_element(),
-                    None => Icon::new(if row.expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    })
-                    .size(ICON_SIZE_SMALL)
-                    .into_any_element(),
+                .absolute()
+                .left_0()
+                .right_0()
+                .top((ROW_HEIGHT - CONTROL_HEIGHT) * 0.5)
+                .h(CONTROL_HEIGHT)
+                .rounded(crate::design::RADIUS_MD)
+                .when_some(colors.fill, |d, fill| d.bg(fill))
+                .when_some(colors.hover, |d, hover| {
+                    d.group_hover("file-row", move |s| s.bg(hover))
+                }),
+        )
+        .on_click(move |_, window, cx| activate(window, cx))
+        .child({
+            let icon = match row.icon {
+                Some(icon) => style.draw(icon, muted, skin).into_any_element(),
+                None => Icon::new(if row.expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
                 })
-                .when(
-                    row.icon.is_none() && row.commit.is_none() && !compact,
-                    |d| {
+                .text_color(muted)
+                .size(ICON_SIZE_SMALL)
+                .into_any_element(),
+            };
+            let folder = row.icon.is_none() && row.commit.is_none() && !compact;
+            if !folder && !row.reviewed {
+                icon
+            } else {
+                div()
+                    .h_flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .text_color(muted)
+                    .child(icon)
+                    .when(folder, |d| {
                         d.child(
                             Icon::new(if row.expanded {
                                 IconName::FolderOpen
@@ -208,16 +225,17 @@ pub(super) fn file_row(
                             })
                             .size(ICON_SIZE_SMALL),
                         )
-                    },
-                )
-                .when(row.reviewed, |d| {
-                    d.child(
-                        Icon::new(IconName::Check)
-                            .size(ICON_SIZE_SMALL)
-                            .text_color(tone_ink(Tone::Ok)),
-                    )
-                }),
-        )
+                    })
+                    .when(row.reviewed, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .size(ICON_SIZE_SMALL)
+                                .text_color(tone_ink(Tone::Ok)),
+                        )
+                    })
+                    .into_any_element()
+            }
+        })
         .when_some(row.commit.as_ref(), |d, commit| {
             d.child(
                 div()
@@ -706,9 +724,11 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
-            .when(display.is_some() || self.inspector_visible, |d| {
-                d.border_r_1().border_color(skin.border)
-            })
+            // A pinned tree shares the reader's rounded edge whenever it has a frame.
+            .when(
+                display.is_some() || !self.files_visible || self.floating_inspector(window),
+                |d| d.border_r_1().border_color(skin.border),
+            )
             .when(display.is_none(), |d| {
                 d.child(self.review_header(window, cx))
             })

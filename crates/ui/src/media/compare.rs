@@ -666,17 +666,19 @@ impl Workbench {
         } else {
             0.
         };
-        let inset = crate::design::reader_inset(self.files_visible);
-        let used = if let Some(width) = self.review_dock(window) {
-            width + inset
-        } else if self.inline_lenses(window) {
+        let inset = if self.floating_inspector(window) {
             px(0.)
-        } else if self.inspector_visible {
-            px(self.overview_width)
         } else {
-            inset
+            crate::design::reader_inset(self.files_visible)
         };
-        (window.viewport_size().width - px(files) - used).max(px(0.))
+        let panel = if let Some(width) = self.review_dock(window) {
+            width
+        } else if self.inspector_visible && !self.inline_lenses(window) {
+            self.inspector_width(window)
+        } else {
+            px(0.)
+        };
+        (window.viewport_size().width - px(files) - inset - panel).max(px(0.))
     }
 
     pub(crate) fn run_media_jobs(

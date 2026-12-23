@@ -339,6 +339,12 @@ fn timeline_keeps_commits_without_checkpoints_and_reveals_matching_paths(cx: &mu
         assert_eq!(commit.description(), Some("No listed checkpoint"));
         w.click(("checkpoint", 0usize), cx);
         settle(w, cx);
+        let agent = w.find(("checkpoint", 0usize)).bounds();
+        let first = w.find("checkpoint-file-0-0").bounds();
+        let second = w.find("checkpoint-file-0-1").bounds();
+        assert!(first.left() > agent.left());
+        assert!(first.top() >= agent.bottom() + crate::design::SPACE_4);
+        assert!(second.top() >= first.bottom() + crate::design::SPACE_4);
         w.click("checkpoint-file-0-1", cx);
         settle(w, cx);
         let active = app.read(cx).active.as_ref().unwrap();

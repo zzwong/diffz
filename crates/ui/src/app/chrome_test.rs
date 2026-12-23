@@ -504,6 +504,38 @@ fn the_reader_keeps_file_actions_in_the_toolbar_and_progress_in_the_tree(cx: &mu
 }
 
 #[gpui_kit::test]
+fn docking_the_inspector_preserves_the_reader_frame(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1344.), px(840.)));
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.install(opened("file.rs", "text"), vec![], cx);
+            app.showing_home = false;
+        });
+        for pinned in [true, false] {
+            for inspector in [false, true] {
+                view.update(cx, |app, cx| {
+                    app.files_visible = pinned;
+                    app.inspector_visible = inspector;
+                    cx.notify();
+                });
+                window.render_frame(cx);
+                let app = view.read(cx);
+                let viewport = app.viewport.as_ref().unwrap().borrow();
+                let pane = viewport.last.as_ref().unwrap().bounds;
+                let edge = if pinned {
+                    px(app.files_width)
+                } else {
+                    crate::design::SPACE_8
+                };
+                assert_eq!(pane.left(), edge + px(1.));
+                assert_eq!(pane.size.width, app.diff_pane_width(window));
+            }
+        }
+    });
+}
+
+#[gpui_kit::test]
 fn both_reader_dividers_name_the_panel_and_explain_the_keys(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     cx.update(|_, cx| {

@@ -2,7 +2,7 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        SPACE_8, SPACE_12, description_text, description_title, list_row, menu, menu_row,
+        SPACE_4, SPACE_8, SPACE_12, description_text, description_title, list_row, menu, menu_row,
         panel_empty, panel_header, panel_summary, section_heading, summary_cell, title_selector,
     },
     theme::Ground,
@@ -333,8 +333,8 @@ impl Workbench {
                     .flex()
                     .flex_col()
                     .when(shown != ContextKind::Lenses, |d| d.gap(SPACE_8).p(SPACE_12))
-                    .when(shown == ContextKind::Lenses, |d| d.p(SPACE_8))
-                    .when(docked_lens, |d| d.max_h(relative(0.48)))
+                    .when(shown == ContextKind::Lenses, |d| d.gap(SPACE_4).p(SPACE_8))
+                    .when(docked_lens, |d| d.max_h(relative(0.50)))
                     .when(!docked_lens, |d| d.flex_1())
                     .min_h_0()
                     .overflow_y_scroll()

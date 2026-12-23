@@ -572,8 +572,7 @@ impl Workbench {
             let cleared = {
                 let mut v = v.borrow_mut();
                 v.reveal_range(p.clone(), h.bytes.end);
-                v.selection = Some(SourceSelection { start: p, end: q });
-                v.active_search = v.selection.clone();
+                v.select_search_match(SourceSelection { start: p, end: q });
                 v.take_folds_cleared()
             };
             if cleared {
