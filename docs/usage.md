@@ -148,9 +148,8 @@ tell me where to start reading.”
 
 ### Install for your account
 
-If `diffz --help` lists `skills`, use the copy bundled with the app. These
-commands work offline without Node. With v0.5.0, use the project install
-above or copy the skill file to one of the paths below.
+Starting with v0.6.0, diffz bundles the skill. These commands work offline
+without Node. On earlier releases, use the project install above.
 
 | Agent | Install | Destination |
 | --- | --- | --- |
@@ -178,8 +177,8 @@ code and notes. Exporting it does not contact an agent.
 `diffz feedback FILE` checks a version 1 export and prints it as one JSON
 line without opening your review database. It cannot verify the file's
 origin or tell whether the code changed. Check the side, path, text and
-reviewed revision before applying feedback. On v0.5.0, share the JSON
-file directly.
+reviewed revision before applying feedback. On versions before v0.6.0,
+share the JSON file directly.
 
 ## Comparing two refs
 

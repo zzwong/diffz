@@ -38,6 +38,13 @@ remain available for custom wrapper combinations.
 See [Kache bootstrap](docs/kache-bootstrap.md) for installation locking,
 explicit tool overrides, first-install behavior, and bounded removal.
 
+For a fresh worktree, use `make run` to reuse dependencies and other
+artifacts from the local Kache store. If you repeatedly edit and revert
+core types in one checkout, use `make run KACHE=0` to keep Cargo's
+incremental state warm. In the [Linux and macOS trials](https://github.com/zzwong/diffz/issues/115#issuecomment-8010544569),
+plain Cargo rebuilt those changes faster. Stick with one mode during an
+edit session, since switching can trigger a rebuild.
+
 See [build performance](docs/build-performance.md) for measured local build/test
 costs, targeted iteration commands, and the Bazel evaluation. Core checks group
 the feature-free packages into one Cargo invocation, then test syntax and Wasm
