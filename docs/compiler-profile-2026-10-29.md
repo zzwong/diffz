@@ -228,7 +228,8 @@ release build remain required by that job.
 
 ## Reproduction and retained evidence
 
-Use a clean isolated worktree and a fresh evidence directory:
+Use a clean isolated worktree at `ca9b7060`, which has the measured sources and
+the runner options below, and a fresh evidence directory:
 
 ```sh
 RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= RUSTFLAGS= CARGO_ENCODED_RUSTFLAGS= \

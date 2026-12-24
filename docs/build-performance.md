@@ -1,199 +1,243 @@
-# Bazel trial and build performance
+# Build performance
 
-For the current Rust 1.99.0 / Cranelift 0.135.7 investigation and compiler
-candidate decisions, see [the October 29 qualification report](compiler-profile-2026-10-29.md).
-The measurements below retain their original revision and toolchain scope.
+Cargo builds diffz. The `make` targets run it through
+[Kache](kache-bootstrap.md) so a fresh worktree reuses artifacts already built
+on the same machine; `KACHE=0` keeps plain Cargo's incremental state for a long
+edit session in one checkout.
 
-Measured on 2026-10-19, starting at `fe0581b`, on an x86_64 Linux workstation. Rust is 1.98.1, Bazel 8.4.2, and rules_rust
-0.74.0. The trial builds the desktop executable, all four crates, all 30 unit
-and integration-test executables, and the `store_size` example using native
-`rules_rust` targets. It includes syntax highlighting, Gleam, Wasm, GPUI test
-support, and the repository's pinned forks and vendored Linux patch.
+For compiler and profile candidates on Rust 1.99.0, see
+[the October 29 qualification report](compiler-profile-2026-10-29.md).
 
-Keep Cargo as the default build workflow and retain Bazel as an opt-in trial.
-Cargo's normal incremental profile wins the measured fresh-source builds.
-Bazel improves the measured app/test edit-and-test cycles through parallel test
-execution and reuse of unaffected results. Its local action cache also helps
-when revisiting a previously built source state.
+## Optional `fast-dev` profile
 
-These are the first-pass measurements. The [follow-up trials](bazel-tuning.md)
-test native parallelism, pipelining, Nextest, incremental Rust workers, and
-artifact reuse across checkouts. They also fix sandbox-dependent Wasmtime crate
-hashes; the worker mode remains a separate upstream-draft experiment.
+Cargo's wildcard dependency override also applies to build scripts, procedural
+macros and their dependencies, so the dev profile compiles those tools at
+`opt-level = 2`. The `fast-dev` profile in `.cargo/config.toml` compiles them at
+`opt-level = 0` and keeps dev's runtime optimization, debug info, assertions and
+overflow checks:
 
-The setup was subsequently ported to main at `8cae3d4` (Rust 1.99.0, diffz
-0.4.0). The measurements below remain results from the original trial revision;
-see [cache setup](bazel-cache-setup.md) for maintenance and current configuration.
+```sh
+cargo build --profile fast-dev --locked -p diffz
+cargo test --profile fast-dev --locked \
+  --workspace --all-features --lib --bins --tests
+```
 
-## Build and test timings
+Artifact-cold builds of the whole workspace on an x86_64 Linux workstation,
+2026-10-19, Rust 1.98.1, with dependencies downloaded and Kache off:
 
-Wall-clock medians of three runs, except artifact-cold builds (one run each).
-Dependencies and toolchains are already downloaded. Cold builds start with empty
-compiled-artifact directories; warm Bazel runs reuse its server. Both schedulers
-use 16 jobs. Kache and Rust compiler wrappers are disabled throughout.
-
-| Operation | Cargo normal dev profile | Cargo controlled profile | Bazel with LLD |
-| --- | ---: | ---: | ---: |
-| Artifact-cold build | 128.36 s | — | 161.63 s |
-| Unchanged build | 0.35 s | 0.34 s | 0.38 s |
-| App source edit, build | 1.28 s | 1.47 s | 1.81 s |
-| Core source edit, build | 2.58 s | 6.08 s | 7.47 s |
-| UI source edit, build | 2.07 s | 4.41 s | 4.53 s |
-| Test source edit, build | 0.58 s | 0.66 s | 0.67 s |
-| Execute all tests | 2.66 s | 2.62 s | 1.55 s |
-| Reuse unchanged test results | — | — | 0.32 s |
-
-The ordinary Cargo column uses the repository's existing development profile
-with incremental compilation enabled. The controlled column disables
-incremental compilation and uses 16 codegen units, matching Bazel. Optimization
-and debug info match the manifest: workspace crates at optimization level 0 /
-debug level 1, dependencies at optimization level 2 / debug level 0, and GPUI
-exceptions at debug level 1. Overflow checks remain enabled. Compiler invocation
-audits are retained with the measurements.
-
-Bazel embeds the GPUI icon assets so its binaries can load them after the
-compiler sandbox disappears. The controlled Cargo column applies the same
-`debug-assertions=false` overrides to `gpui-kit-assets` and `rust-embed`. The
-normal Cargo column retains its original development asset-loading behavior.
-The controlled cold run predates the stale-socket fixture fix and is excluded
-from the final cold comparison. Native build-script and compiler scheduling
-remain tool-specific even with equal scheduler job counts.
-
-The source-edit rows append a different comment to the named crate's source or
-one integration test, then build all targets. Sources are restored after each
-sample. These measure source invalidation, compilation and linking; actual code
-changes can invalidate different Rust incremental queries. As an additional
-check, changing the parser's file limit took 3.10 s with normal Cargo and
-7.54 s with Bazel; changing the UI magnification cap took 2.78 s and 5.54 s
-respectively. Those semantic build checks each have one sample and were also
-restored before running tests.
-
-These are local measurements on a shared desktop. The raw samples and compiler
-settings matter more than small differences between subsecond invocations.
-
-## Complete edit-and-test cycles
-
-These include compilation and the test command. Cargo uses its normal
-incremental profile. Bazel reuses results for unaffected tests.
-
-| Actual source change followed by tests | Cargo | Bazel |
+| Profile | 16 jobs | 32 jobs |
 | --- | ---: | ---: |
-| App version text and its expected test value | 3.62 s | 1.88 s |
-| Retention-test assertion message | 2.95 s | 0.90 s |
+| dev | 132.44 s | 109.34 s |
+| `fast-dev` | 102.31 s | 87.93 s |
 
-These rows use three different real value changes, rather than comments. All
-changed tests pass. For the assertion change, Bazel executed one of the 30
-executables and reused the other 29 results. Full uncached runs were performed
-before and after the experiments.
+Edit-and-test times were the same for both profiles. A unit-graph audit found
+identical dependency features and effective settings for all 598 runtime units.
 
-## Bazel improvements made during the trial
+The profile inherits `release` to avoid the dev wildcard override, then restores
+the development settings. Keep its workspace and local-path entries in sync when
+adding crates or changing profiles. It has its own `target/fast-dev/` directory,
+so use one profile consistently to benefit from warm artifacts.
 
-The initial Bazel configuration used the host GNU linker. App rebuilds took
-5.65 s. Selecting the pinned Rust toolchain's LLD reduced them to 1.81 s.
-The configured linker directory is a declared Rust sysroot input; this trial's
-path assumes x86_64 Linux and Bazel's `fastbuild` layout. Cargo already uses
-[LLD by default on this target](https://doc.rust-lang.org/rustc/codegen-options/index.html#linker-features).
+## Why not Bazel
 
-The wrapper also keeps the test environment identical for build and test
-analysis. Previously, switching commands discarded Bazel's analysis cache.
-Unix socket tests receive a short, isolated temporary directory on disk, with
-cleanup after every executable.
+A Bazel and `rules_rust` build of the desktop app was tried from October 2026
+and [retired](https://github.com/zzwong/diffz/issues/119#issuecomment-6386995653)
+after a [hosted CI comparison](https://github.com/zzwong/diffz/pull/150). A fresh
+hosted checkout took 176 s with Bazel, 118 s with Cargo and 66 s with Cargo and
+Kache.
 
-With an explicit local action cache, revisiting the same core edit took
-0.78 s and restoring the original source took 0.79 s. Seeding the two source
-states cost 7.77 s and 7.13 s first. This experiment measures reuse of known
-states; the fresh-edit timings above use no disk action cache. No remote cache
-or remote execution service was used.
+It was measured again on 2026-12-23 before its files were removed, on a 32-thread
+x86_64 Linux workstation with Rust 1.100.1 and the full test suite. Bazel needed
+local fixes to build at all. Cargo used the `fast-dev` profile and ran its tests
+with `cargo nextest`. The edit rows are two samples each:
 
-## Correctness and scope
+| Operation | Bazel | Cargo |
+| --- | ---: | ---: |
+| Artifact-cold build | 143 s | 141 s |
+| Fresh output directory, warm cache | 5 s | 6 s with Kache |
+| Core edit, build and test | 48 s | 35 s |
+| UI edit, build and test | 28–45 s | 36 s |
+| One test file edit, build and test | 7 s | 33 s |
 
-Cargo normal, Cargo controlled, and Bazel produced identical named test results:
-**413 passed and four ignored across 30 executables**. The desktop binaries
-report the same version and produce identical parsed JSON for
-`--inspect --fixture F01`. Formatting and all-feature Clippy pass. The benchmark
-runner's orchestration was also rehearsed with execution mocked: all source
-probes restored their original bytes and Cargo profile routing was checked.
+Bazel skips tests that a change cannot affect, which is the last row. It loses
+the core edit because `rules_rust` recompiles whole crates where Cargo compiles
+incrementally. Its lockfile also records absolute paths to the vendored GPUI
+crates, so every worktree rewrites it. Remote caching between machines and
+remote execution were never tried.
 
-Repeated testing exposed two fixture problems:
+The build files and full reports are in Git history: start from
+`git show c2f77fd2:docs/build-performance.md`.
 
-- The retention test depended on setup completing within one wall-clock second.
-  Saving blame refreshes recency; the test now assigns its intended ordering
-  explicitly after setup. A forced-delay reproduction passed after that fix.
-- A stale-listener fixture could remain alive in another test's forked child
-  briefly, returning `Unanswered` instead of `NotRunning`. A controlled inherited
-  descriptor reproduction confirmed that behavior. The fixture now creates its
-  listener in a separate, completed process. Fifty complete adapter unit suites
-  passed afterward: 2,050 test executions.
+## Benchmark runner
 
-Fixture paths in the rename and compare tests now work with both Cargo's crate
-working directory and Bazel runfiles. These changes preserve the existing test
-assertions. Production handoff and retention behavior are unchanged.
+`scripts/benchmark-cold-builds.py` measures artifact-cold Cargo builds. It also
+supports explicit workloads, real edit probes, paired profile comparisons, and a
+paired nightly fingerprint experiment. Compiler wrappers and native compiler
+caches are off, and every run owns fresh directories under the checkout's
+`target/`. Build output is kept for inspection; temporary scratch is removed.
 
-The Bazel integration also needs explicit declarations for WIT files, manifests
-read by GPUI's facade macros, icon inputs and the existing local GPUI Linux
-patch. GPUI Component's pinned build script only forwards an icon directory;
-Bazel supplies the equivalent environment with declared files instead of a path
-into an expired build-script sandbox.
-
-This trial covers the all-feature Linux development/test workload. The separate
-minimal/syntax/Wasm check matrix, doctest integration, packaging, release/LTO,
-interactive GUI verification, macOS, and remote-cache portability remain outside
-its scope. The tests use host Git/Python/native libraries; their system contents
-are not fully modeled as hermetic inputs. Use an uncached gate when validating
-those dependencies. Cargo remains responsible for existing CI and publishing.
-
-## Running the trial
-
-Install the native build prerequisites from [Linux development](linux.md).
-The wrapper downloads and verifies pinned Bazel into `target/bazel-bootstrap`
-on first use; `BAZEL=/path/to/bazel` overrides that executable.
+Run the preflight first. It checks executable availability, installed Rust
+toolchains, the Git revision, and configuration consistency without downloading
+dependencies or installing toolchains:
 
 ```sh
-scripts/bazel-trial.sh build //:diffz
-scripts/bazel-trial.sh build //:all_build
-scripts/bazel-trial.sh test //:tests
-scripts/bazel-trial.sh test //:tests --cache_test_results=no
-scripts/bazel-trial.sh shutdown
+python3 scripts/benchmark-cold-builds.py --preflight
 ```
 
-Local action caching is opt-in:
+The default workload remains `--workspace --all-features --all-targets`, including
+the desktop and test graph. `--cargo-workload desktop` instead builds the native
+application with `-p diffz --bin diffz` and its default features. A bare
+`cargo build` selects only the core/adapters default members, so it is not a
+desktop benchmark.
+
+### Paired Cargo profile comparison
+
+Compare the existing `dev` and `fast-dev` profiles in one invocation. Each
+iteration builds both profiles from empty compiled-output directories, reversing
+their order on alternating iterations: `dev`, `fast-dev`, then `fast-dev`, `dev`.
+Both variants use the same committed source worktree and have independent target
+and build directories. Requested no-op, edit/undo, and fresh-worktree scenarios
+run for each profile. Three iterations therefore include six cold builds, the
+requested follow-up builds, and final all-feature workspace tests for both
+profiles. These commands are opt-in local trials, not additional CI jobs.
 
 ```sh
-scripts/bazel-trial.sh build //:all_build \
-  --disk_cache="$PWD/target/bazel-action-cache"
+python3 scripts/benchmark-cold-builds.py --preflight --jobs 4 \
+  --cargo-workload desktop --cargo-profile dev --cargo-compare-profile fast-dev \
+  --cargo-incremental on --cargo-scenario noop --cargo-scenario edit
+
+python3 scripts/benchmark-cold-builds.py --jobs 4 --iterations 3 \
+  --cargo-workload desktop --cargo-profile dev --cargo-compare-profile fast-dev \
+  --cargo-incremental on --cargo-scenario noop --cargo-scenario edit \
+  --output "$HOME/.local/state/diffz/evidence/desktop-profile-pair-new"
 ```
 
-For a new comparison, run in an otherwise idle checkout:
+Keep revision, toolchain, jobs, native compilers, flags, features and host the
+same, and choose a job count supported by the machine's memory allocation. Unset
+unexpected profile or Rust flag environment overrides before a trial; the
+allowlisted values are recorded in setup. The runner retains its owned build
+artifacts for inspection, including both profile targets and any fresh-worktree
+copies, so provision enough disk for that state. The script does not modify
+profile defaults. Native compilers default to `/usr/bin/gcc` and `/usr/bin/g++` on
+Linux, and Apple's `/usr/bin/clang` and `/usr/bin/clang++` on macOS; `--cc` and
+`--cxx` select explicit alternatives. Relative paths are interpreted from the
+directory where you invoke the runner. Bare executable names are looked up on
+the invoking environment's `PATH`. Preflight records an absolute path for each
+choice and uses that same path for builds in disposable worktrees, preserving
+symlinked compiler-launcher names.
+
+`--cargo-incremental on` remains the runner's default. It explicitly sets
+`CARGO_INCREMENTAL=1`, including when the calling shell set a different value.
+Use `--cargo-incremental off` for a separately named non-incremental experiment;
+that sets `CARGO_INCREMENTAL=0` for every variant and its verification. This
+option also applies to single-profile trials. Cargo's [incremental override and
+codegen-unit defaults](https://doc.rust-lang.org/cargo/reference/profiles.html#incremental)
+mean an incremental-off `dev`/`fast-dev` comparison can also change codegen-unit
+counts: this measures the complete profiles, not only their host-tool
+optimization difference. Normal incremental edit latency requires its own
+incremental-on observations.
+
+Profile pairs require two distinct profile names, the default fingerprint mode, and no arbitrary `--cargo-arg` overrides. Evaluate fingerprint
+changes separately on one fixed profile. Single-profile commands retain their
+existing labels and CLI defaults. Profile pairs use `cargo-profile-1` and
+`cargo-profile-2` labels; setup maps these labels to the exact profile names.
+Final verification explicitly selects each compared profile, including `dev`.
+Legacy single-profile `dev` verification keeps Cargo's default `test` profile,
+which inherits `dev`; the actual selected verification profile is recorded.
+
+### Matched nightly fingerprint comparison
+
+[Cargo's content fingerprint experiment](https://doc.rust-lang.org/nightly/cargo/reference/unstable.html#checksum-freshness)
+requires both `-Zchecksum-freshness` and `build.fingerprint="content"`. Using only
+the flag does not select the current content mode. Install one dated nightly
+separately, then use that exact toolchain for both sides of the comparison:
 
 ```sh
-python3 scripts/benchmark-bazel.py --iterations 3 --disk-cache-trial \
-  --output "$HOME/.local/state/diffz/evidence/bazel-new-comparison"
+rustup toolchain install nightly-2026-10-19 --profile minimal
+
+python3 scripts/benchmark-cold-builds.py --preflight \
+  --cargo-toolchain nightly-2026-10-19 --cargo-fingerprint both \
+  --cargo-workload desktop --cargo-profile fast-dev \
+  --cargo-scenario noop --cargo-scenario edit --cargo-scenario fresh-worktree
+
+python3 scripts/benchmark-cold-builds.py --jobs 32 --iterations 3 \
+  --cargo-toolchain nightly-2026-10-19 --cargo-fingerprint both \
+  --cargo-workload desktop --cargo-profile fast-dev \
+  --cargo-scenario noop --cargo-scenario edit --cargo-scenario fresh-worktree \
+  --output "$HOME/.local/state/diffz/evidence/desktop-fingerprints-new"
 ```
 
-The runner refuses an existing evidence directory, clears only its own benchmark
-Cargo directories, cleans Bazel outputs for the cold run, temporarily edits and
-restores the probe files, and shuts down Bazel on exit. Build artifacts stay
-under the checkout's `target/`. Bootstrap/test scratch uses task directories
-beneath `$TMPDIR` (default `/var/tmp`) and is removed after use.
+The runner requires a dated nightly from 2026-09-02 onward, checks that both
+Cargo and rustc report nightly, and uses the resolved rustc from that toolchain.
+It explicitly sets `mtime` and `content` in separate owned output directories,
+reversing their order on alternating iterations. Comparing stable `mtime` against
+nightly `content` would mix compiler changes with fingerprint changes. Arbitrary
+`--cargo-arg` overrides and `RUSTC`/`RUSTC_BOOTSTRAP` overrides are rejected for
+fingerprint trials. Profile experiments should use tracked configuration and
+`--cargo-profile`.
 
-The Cargo manifests and `Cargo.lock` remain unchanged.
-[Crate Universe](https://bazelbuild.github.io/rules_rust/crate_universe_bzlmod.html)
-generates external dependencies from them. The explicit vendored Linux target
-and profile annotations are pinned trial configuration and must be reviewed
-when upgrading project metadata, toolchains or dependencies.
+### Scenarios, evidence and interpretation
 
-## Retained evidence
+Use `--cargo-scenario edit` for the three value edits. Add
+`--cargo-scenario public-api` to both the preflight and the trial to measure
+a public interface change separately. You can also select `public-api` alone.
+Preflight checks that each selected source expression occurs exactly once.
 
-`~/.local/state/diffz/evidence/bazel-trial-2026-10-19/` contains
-`summary.json`, every measured command and exit code in `measurements.jsonl`,
-raw logs, Cargo HTML timings, Bazel profiles and compiler audits, matching-test
-proof, binary smoke outputs, fixture reproductions and source/config snapshots.
-The initial failed warm Cargo run is retained and excluded from the final
-medians; `qualified-*` measurements follow the stale-socket fix. Final Bazel
-warm invocations use the corrected shared test environment. Cold samples are
-single runs, not confidence intervals.
+Every iteration starts with an artifact-cold build. Additional phases are:
 
-The isolated trial checkout is at
-`<trial-worktree>/`. Its source changes and build
-artifacts are intentionally retained. The task's Bazel server is stopped and
-throwaway scratch is removed after verification.
+| Phase | What it measures |
+| --- | --- |
+| `noop` | Repeating the identical build with warm artifacts. |
+| `edit-core`, `edit-ui`, `edit-app` | Real value changes to the existing core limit, UI scale, and application version probes. Each iteration uses a new value. |
+| `edit-public-api` | Add a public `usize` field named `benchmark_<iteration>` to `diffz_core::patch::ParseLimits` and initialize it to zero in `Default`. This changes the layout of a type that adapters pass by value to `parse_patch`. |
+| `undo-*` | Rebuilding after restoring the original source bytes; recorded separately from the edit. |
+| `fresh-*-restore` | Copying that mode's seeded Cargo artifacts to a new owned output directory, preserving artifact timestamps. |
+| `fresh-*` | Building an actual new Git worktree of the same commit using the copied artifacts. Git's new source timestamps are left untouched. |
+| `verification` | Full workspace, all-feature tests after the build scenarios, using the selected profile/toolchain. |
+
+Fingerprint, reuse and profile-comparison scenarios require a clean, committed
+checkout. They create disposable source worktrees, keep the caller's source bytes and timestamps intact,
+and check that the worktrees inherit the same Cargo configuration. Before editing,
+the runner rejects the original checkout, symlinked files and paths that resolve
+outside the worktree. The UI edit adjusts the scale assertion to preserve its
+ratio. The app edit changes only the CLI version output expression.
+Only an edit's own bytes are restored; concurrent changes cause failure and leave
+the affected worktree for inspection. Failed or partially created worktrees are
+removed with non-forced Git commands. A cleanup failure produces a failing exit
+and `completed: false`, while an earlier compilation failure remains the primary
+error.
+
+`setup.json`, `measurements.jsonl`, and `completion.json` carry `schema_version`.
+Setup records the revision, workload, profiles, explicit incremental setting,
+toolchain versions, relevant build flags, source/configuration hashes and owned
+paths. `cargo_variants` maps each output label to its profile and fingerprint
+mode. Each phase records its exact command or copy operation, working directory,
+output paths, exit code and duration; Cargo observations also record
+`cargo_profile`, `cargo_incremental` (`"1"` or `"0"`), `scenario`, and `iteration`.
+Final verification has no iteration number. These are additive schema-v1 fields;
+the original `cargo_profile` setup field still names the baseline profile.
+Raw logs and each build's Cargo HTML timing report are retained. Aggregate medians
+by matching scenario, profile, incremental setting and fingerprint mode, keeping
+the ordered individual samples. Do not combine cold, no-op, edits or undo builds
+merely because they all have `phase: "build"`. The total runner duration also
+includes setup, artifact copying, undo builds and final verification. In particular, final verification
+expands the desktop graph to all-feature workspace tests and is not part of the
+desktop build measurement.
+
+Content fingerprints are still experimental. Build-script `rerun-if-changed`
+inputs still use timestamps, and native/generated inputs or absolute paths can
+still cause cross-worktree rebuilds. The local copy scenario excludes archive
+compression and network transfer.
+Retain the logs and investigate unexpectedly missing recompilation before
+trusting a large gain. Validate the chosen configuration on the actual Linux and
+macOS hardware, including test results and an interactive desktop smoke check,
+before changing normal developer or CI defaults.
+
+The harness regression suite checks the edit anchors on copies of the current
+Rust sources. It uses temporary Git worktrees with fake compiler executables
+to check isolation, controls, restoration and failure handling. Its timing
+records are not Rust performance measurements:
+
+```sh
+python3 -m unittest discover -s scripts/tests -p test_benchmark_cold_builds.py -v
+```

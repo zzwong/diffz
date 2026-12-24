@@ -101,13 +101,6 @@ while IFS= read -r entry || [ -n "$entry" ]; do
         --no-backup-if-mismatch --reject-file=- <"$patches/$entry" || fail "could not apply patches/$entry with fuzz=0"
 done <"$patches/series"
 
-# Diffz adds this file for its Bazel build; crates.io does not ship it.
-local_build=$here/vendor/gpui_platform_linux/BUILD.bazel
-replay_build=$scratch/replay/gpui_platform_linux/BUILD.bazel
-if [ -f "$local_build" ] && [ ! -L "$local_build" ] && [ ! -e "$replay_build" ] && [ ! -L "$replay_build" ]; then
-    cp "$local_build" "$replay_build"
-fi
-
 status=0
 for replay in "$scratch/replay/"*; do
     tree=${replay##*/}

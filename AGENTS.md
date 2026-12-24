@@ -51,12 +51,10 @@ cargo clippy --workspace --lib -- -D warnings
 
 CI also runs `cargo clippy --locked --workspace --all-features --all-targets -- -D warnings`.
 
-When changing dependencies or `Cargo.lock`, run the dependency gates as well:
+When changing dependencies or `Cargo.lock`, audit them as well:
 
 ```sh
 cargo-deny --log-level warn --manifest-path ./Cargo.toml --all-features check
-python3 scripts/bazel-vendor-linux.py --check
-python3 scripts/verify-cranelift-generators.py --output /tmp/cranelift-generators
 ```
 
 `make run` builds and launches a development binary with

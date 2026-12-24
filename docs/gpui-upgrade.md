@@ -346,8 +346,7 @@ builds, and native focus tests were tracked separately from workspace CI.
 
 The owner [retired the Bazel pilot](https://github.com/zzwong/diffz/issues/119#issuecomment-6386995653)
 and [closed its trial without merge](https://github.com/zzwong/diffz/pull/150#issuecomment-6386995399).
-The tracked Bazel graph records the earlier pilot. Cargo and its lockfile were
-the validation path for the activation update.
+Cargo and its lockfile were the validation path for the activation update.
 
 ### October 19, 2026 validation
 

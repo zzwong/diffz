@@ -56,7 +56,6 @@ cat >"$scratch/patches/$entry" <<'EOF_PATCH'
 EOF_PATCH
 source=$scratch/vendor/gpui_platform_linux/src/lib.rs
 printf '// 1\n// 2\n// 3\n// patched\n// 5\n// 6\n// 7\n' >"$source"
-printf '# Diffz-only build rule\n' >"$scratch/vendor/gpui_platform_linux/BUILD.bazel"
 log=$scratch/replay.log
 
 check() {
