@@ -82,6 +82,17 @@ bash scripts/check.sh native   # the above plus full workspace tests and release
 cargo build -p diffz           # rebuild the desktop binary after check.sh core
 ```
 
+`scripts/check.sh`, and the `make check` targets that call it, run tests with
+[cargo-nextest](https://nexte.st) when it is installed and fall back to
+`cargo test`. Nextest runs tests from every crate at once, so the full suite
+takes about 30 s instead of 60 s on a 32-thread Linux workstation once it is
+built. On four cores the two are close, and CI uses `cargo test`. To install it:
+
+```sh
+cargo install --locked cargo-nextest
+cargo nextest run --workspace --all-features   # the full suite on its own
+```
+
 Because `scripts/check.sh core` compiles a binary without the `desktop`
 feature, run `cargo build -p diffz` afterwards before launching the app again
 (`scripts/check.sh native` rebuilds with default features). `--inspect` prints
