@@ -50,21 +50,16 @@ jobs:
         run: python3 scripts/tests/test_smoke_linux_rpm.py -v
       - name: Check development installer fixtures
         run: python3 scripts/tests/test_install_dev.py -v
-      - name: Check build benchmark and cache qualification fixtures
+      - name: Check build benchmark and cache fixtures
         run: |
           python3 scripts/tests/test_benchmark_cold_builds.py -v
           python3 -B scripts/tests/test_benchmark_startup.py -v
           python3 -B scripts/tests/test_smoke_hosted_x11.py -v
           python3 -B scripts/tests/test_analyze_cargo_timings.py -v
-          python3 scripts/tests/test_qualify_bazel_cache.py -v
-          python3 -B scripts/tests/test_shared_action_cache.py -v
-          python3 -B scripts/tests/test_benchmark_shared_cache.py -v
           python3 scripts/tests/test_prepare_ci_rust.py -v
           python3 scripts/tests/test_hosted_build_environment.py -v
           python3 scripts/tests/test_bootstrap_kache.py -v
           python3 scripts/tests/test_run_kache.py -v
-          python3 scripts/tests/test_cranelift_generators.py -v
-          python3 scripts/tests/test_bazel_vendor_boundary.py -v
           python3 -I -B scripts/tests/test_file_icons.py -v
       - name: Install pinned Rust toolchain
         run: python3 scripts/prepare-ci-rust.py
@@ -82,10 +77,6 @@ jobs:
           sh scripts/check-vendored.sh
       - name: Run core checks
         run: bash scripts/check.sh core
-      - name: Check generated Linux Bazel dependencies
-        run: python3 scripts/bazel-vendor-linux.py --check
-      - name: Check real Cranelift generator reproducibility
-        run: python3 scripts/verify-cranelift-generators.py --output "$RUNNER_TEMP/cranelift-generators"
       # cargo-deny-action builds a Docker image and rustup-installs the pinned
       # toolchain a second time inside Alpine. Use the same audited cargo-deny
       # release as that image, directly in our already prepared Rust environment.

@@ -77,17 +77,13 @@ if marker.exists():
     row["seed_inode"] = marker.stat().st_ino
 with Path(os.environ["FIXTURE_TRACE"]).open("a") as trace:
     trace.write(json.dumps(row) + "\n")
-if tool == "bazel":
-    if operation == "shutdown" and os.environ.get("FIXTURE_SHUTDOWN_FAILURE"):
-        sys.exit(17)
-    if operation == "build" and "--nobuild" not in args and os.environ.get("FIXTURE_BAZEL_FAILURE"):
-        sys.exit(23)
-    sys.exit(0)
 if operation == "clean":
     assert args[args.index("--target-dir") + 1] == str(target), args
     shutil.rmtree(target, ignore_errors=True)
 elif operation == "build":
     assert args[args.index("--target-dir") + 1] == str(target), args
+    if os.environ.get("FIXTURE_UNTRACKED_FILE"):
+        (cwd / "left-behind.txt").write_text("blocks a non-forced worktree removal")
     if profile == os.environ.get("FIXTURE_FAIL_PROFILE"):
         sys.exit(23)
     core = cwd / "crates/core/src/patch.rs"
@@ -229,15 +225,14 @@ class HarnessTests(unittest.TestCase):
         self.write("crates/ui/src/magnify.rs", "MAX_SCALE: f32 = 5.0;\nassert_eq!(window.magnification().scale, 4.0);\n")
         self.write("crates/app/src/main.rs", 'Some(format!("diffz {}", env!("CARGO_PKG_VERSION")))\n'
                    'let expected = format!("diffz {}", env!("CARGO_PKG_VERSION"));\n')
-        self.write("scripts/bazel-trial.sh", '#!/usr/bin/env bash\nexec "$BAZEL" "$@"\n')
-        for tool in ("cargo", "rustc", "rustup", "cc", "cxx", "bazel"):
+        for tool in ("cargo", "rustc", "rustup", "cc", "cxx"):
             path = self.bin / tool
             path.write_text(FAKE_TOOL.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
             path.chmod(0o755)
         self.env = {
             **os.environ, "PATH": str(self.bin) + os.pathsep + os.environ.get("PATH", ""),
             "TMPDIR": str(self.scratch), "CARGO_HOME": str(self.base / "cargo-home"),
-            "BAZEL": str(self.bin / "bazel"), "FIXTURE_TRACE": str(self.trace),
+            "FIXTURE_TRACE": str(self.trace),
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
             "CARGO_TARGET_DIR": str(self.root / "target/ordinary"),
             "CARGO_BUILD_BUILD_DIR": str(self.root / "target/ordinary-build"),
@@ -269,7 +264,7 @@ class HarnessTests(unittest.TestCase):
         return result.stdout.strip()
 
     def invoke(self, *args):
-        argv = ["--tool", "cargo", "--iterations", "1", "--jobs", "2",
+        argv = ["--iterations", "1", "--jobs", "2",
                 "--cc", str(self.bin / "cc"), "--cxx", str(self.bin / "cxx")]
         if "--preflight" not in args:
             argv += ["--output", str(self.evidence)]
@@ -505,11 +500,11 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(len({row["target_dir"] for row in errors}), 2)
         self.assert_original_checkout()
 
-    def test_legacy_cold_workload_and_tool_order_are_preserved(self):
-        self.invoke("--tool", "both", "--iterations", "2")
+    def test_default_cold_workload_builds_every_target(self):
+        self.invoke("--iterations", "2")
         rows = self.read_rows()
         cold = [row["name"] for row in rows if row["phase"] == "build"]
-        self.assertEqual(cold, ["cargo-cold-1", "bazel-cold-1", "bazel-cold-2", "cargo-cold-2"])
+        self.assertEqual(cold, ["cargo-cold-1", "cargo-cold-2"])
         builds = [call for call in self.compiler_calls() if call["tool"] == "cargo" and call["operation"] == "build"]
         self.assertTrue(all("--workspace" in call["args"] and "--all-features" in call["args"]
                             and "--all-targets" in call["args"] for call in builds))
@@ -591,13 +586,13 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(self.compiler_calls(), [])
 
     def test_profile_comparison_controls_reject_ambiguous_variants(self):
-        extras = (["--cargo-profile", "fast-dev"], ["--tool", "both"],
+        extras = (["--cargo-profile", "fast-dev"],
                   ["--cargo-fingerprint", "both", "--cargo-toolchain", "nightly-2026-10-19"],
                   ["--cargo-arg=--release"], ["--cargo-incremental", "inherit"],
                   ["--cargo-compare-profile", ""])
         for extra in extras:
             with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                BENCH.parse_args(["--preflight", "--tool", "cargo", "--cargo-compare-profile", "fast-dev", *extra])
+                BENCH.parse_args(["--preflight", "--cargo-compare-profile", "fast-dev", *extra])
 
     def test_paired_nightly_desktop_and_reuse_have_identical_inputs(self):
         self.invoke("--cargo-workload", "desktop", "--cargo-profile", "fast-dev",
@@ -688,13 +683,14 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual((retained[0] / "crates/core/src/patch.rs").read_text(), "concurrent human edit\n")
         self.assert_original_checkout()
 
-    def test_bazel_shutdown_failure_invalidates_success(self):
-        with mock.patch.dict(os.environ, {"FIXTURE_SHUTDOWN_FAILURE": "1"}):
+    def test_cleanup_failure_invalidates_success(self):
+        with mock.patch.dict(os.environ, {"FIXTURE_UNTRACKED_FILE": "1"}):
             with self.assertRaisesRegex(RuntimeError, "Cleanup failed"):
-                self.invoke("--tool", "bazel")
+                self.invoke("--cargo-scenario", "noop")
         completion = json.loads((self.evidence / "completion.json").read_text())
         self.assertFalse(completion["completed"])
-        self.assertIn("bazel-shutdown exited 17", completion["cleanup_errors"])
+        self.assertRegex(completion["cleanup_errors"][0], "^seed-remove exited ")
+        self.assertEqual(len(completion["retained_worktrees"]), 1)
 
     def test_partial_worktree_creation_keeps_hook_changes(self):
         hook = self.root / ".git/hooks/post-checkout"
@@ -710,11 +706,13 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(self.compiler_calls(), [])
         self.assert_original_checkout()
 
-    def test_cleanup_failure_does_not_mask_bazel_build_failure(self):
-        with mock.patch.dict(os.environ, {"FIXTURE_SHUTDOWN_FAILURE": "1", "FIXTURE_BAZEL_FAILURE": "1"}):
-            with self.assertRaisesRegex(RuntimeError, "bazel-cold-1 failed"):
-                self.invoke("--tool", "bazel")
-        self.assertFalse(json.loads((self.evidence / "completion.json").read_text())["completed"])
+    def test_cleanup_failure_does_not_mask_build_failure(self):
+        with mock.patch.dict(os.environ, {"FIXTURE_UNTRACKED_FILE": "1", "FIXTURE_FAIL_PROFILE": "dev"}):
+            with self.assertRaisesRegex(RuntimeError, "cargo-cold-1 failed"):
+                self.invoke("--cargo-scenario", "noop")
+        completion = json.loads((self.evidence / "completion.json").read_text())
+        self.assertFalse(completion["completed"])
+        self.assertTrue(completion["cleanup_errors"])
 
     def test_preflight_creates_no_evidence_worktrees_or_builds(self):
         self.invoke("--preflight", "--cargo-compare-profile", "fast-dev", "--cargo-incremental", "off")
@@ -758,12 +756,10 @@ class HarnessTests(unittest.TestCase):
     def test_fingerprint_arguments_require_one_recent_dated_nightly(self):
         for toolchain in ("nightly", "stable", "1.99.0", "nightly-2026-09-01", "nightly-2026-09-31"):
             with self.subTest(toolchain=toolchain), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                BENCH.parse_args(["--preflight", "--tool", "cargo", "--cargo-fingerprint", "both",
-                                  "--cargo-toolchain", toolchain])
-        for extra in (["--cargo-arg=--config=build.fingerprint=\"mtime\""], ["--tool", "both"]):
-            with self.subTest(extra=extra), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                BENCH.parse_args(["--preflight", "--tool", "cargo", "--cargo-fingerprint", "both",
-                                  "--cargo-toolchain", "nightly-2026-10-19", *extra])
+                BENCH.parse_args(["--preflight", "--cargo-fingerprint", "both", "--cargo-toolchain", toolchain])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            BENCH.parse_args(["--preflight", "--cargo-fingerprint", "both", "--cargo-toolchain", "nightly-2026-10-19",
+                              "--cargo-arg=--config=build.fingerprint=\"mtime\""])
 
 
 if __name__ == "__main__":

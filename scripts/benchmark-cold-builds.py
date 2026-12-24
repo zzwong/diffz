@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure isolated cold builds and optional Cargo desktop/reuse scenarios."""
+"""Measure isolated cold Cargo builds and optional desktop/reuse scenarios."""
 import argparse
 from contextlib import contextmanager
 from datetime import date
@@ -56,9 +56,6 @@ def parse_args(argv=None):
                         help="Check tools and controls, without downloading or building")
     parser.add_argument("--iterations", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=16)
-    parser.add_argument("--tool", choices=("cargo", "bazel", "both"), default="both")
-    parser.add_argument("--bazel-config", action="append", default=[])
-    parser.add_argument("--bazel-arg", action="append", default=[])
     parser.add_argument("--cargo-arg", action="append", default=[])
     parser.add_argument("--cargo-profile", default="dev")
     parser.add_argument("--cargo-compare-profile",
@@ -75,18 +72,14 @@ def parse_args(argv=None):
                         help="Additional Cargo phases after each artifact-cold build; repeatable")
     parser.add_argument("--cc", default="/usr/bin/clang" if platform.system() == "Darwin" else "/usr/bin/gcc")
     parser.add_argument("--cxx", default="/usr/bin/clang++" if platform.system() == "Darwin" else "/usr/bin/g++")
-    parser.add_argument("--repository-cache", type=Path,
-                        help="Optional shared Bazel download cache; compiled action caches stay disabled")
     args = parser.parse_args(argv)
     if args.iterations < 1 or args.jobs < 1:
         parser.error("--iterations and --jobs must be positive")
     if not args.output and not args.preflight:
         parser.error("--output is required unless --preflight is selected")
-    if (args.cargo_workload == "desktop" or args.cargo_scenario or args.cargo_fingerprint != "default") and args.tool != "cargo":
-        parser.error("desktop, reuse scenarios and fingerprint trials require --tool cargo")
     if args.cargo_compare_profile is not None:
-        if args.tool != "cargo" or args.cargo_fingerprint != "default":
-            parser.error("profile comparisons require --tool cargo and --cargo-fingerprint default; measure fingerprint changes separately")
+        if args.cargo_fingerprint != "default":
+            parser.error("profile comparisons require --cargo-fingerprint default; measure fingerprint changes separately")
         if not args.cargo_profile.strip() or not args.cargo_compare_profile.strip():
             parser.error("profile comparisons require two nonempty profile names")
         if args.cargo_profile == args.cargo_compare_profile:
@@ -119,17 +112,7 @@ def command_output(command):
 
 
 def preflight(args):
-    needed = ["git", args.cc, args.cxx]
-    if args.tool != "bazel":
-        needed += ["rustup"] if args.cargo_toolchain else ["cargo", "rustc"]
-    if args.tool != "cargo":
-        needed += ["bash"]
-        if os.environ.get("BAZEL"):
-            needed += [os.environ["BAZEL"]]
-        elif platform.system() != "Linux" or platform.machine() != "x86_64":
-            raise RuntimeError("The Bazel trial requires x86_64 Linux unless BAZEL names a supported executable; use --tool cargo for native macOS")
-        elif not (ROOT / "target/bazel-bootstrap/bazel-8.4.2-linux-x86_64").is_file():
-            needed += ["curl", "sha256sum"]
+    needed = ["git", args.cc, args.cxx] + (["rustup"] if args.cargo_toolchain else ["cargo", "rustc"])
     executables = {tool: shutil.which(tool) for tool in needed}
     missing = [tool for tool in needed if not executables[tool]]
     if missing:
@@ -138,8 +121,6 @@ def preflight(args):
     # Keep symlink/.. spelling: resolving it can change launcher behavior.
     args.cc = str(Path(executables[args.cc]).absolute())
     args.cxx = str(Path(executables[args.cxx]).absolute())
-    if args.tool != "cargo" and not (ROOT / "scripts/bazel-trial.sh").is_file():
-        raise RuntimeError("Missing scripts/bazel-trial.sh; run from a complete diffz checkout")
     revision = command_output(["git", "rev-parse", "HEAD"])
     state = command_output(["git", "status", "--porcelain", "--untracked-files=normal"])
     snapshot = bool(args.cargo_scenario) or args.cargo_fingerprint != "default" or args.cargo_compare_profile is not None
@@ -151,23 +132,22 @@ def preflight(args):
         raise RuntimeError("TMPDIR and the checkout inherit different Cargo configuration; move shared config to CARGO_HOME before creating source worktrees")
     checks = {}
     rustc_path = None
-    if args.tool != "bazel":
-        if args.cargo_toolchain:
-            # rustup run and which fail if absent; neither installs a toolchain.
-            rustc_path = command_output(["rustup", "which", "--toolchain", args.cargo_toolchain, "rustc"])
-        elif shutil.which("rustup"):
-            # Avoid a proxy's implicit download when the repository toolchain
-            # is missing, including during --preflight.
-            rustc_path = command_output(["rustup", "which", "rustc"])
-            command_output(["rustup", "which", "cargo"])
-        for tool in ("rustc", "cargo"):
-            command = tool_command(args, tool) + (["-Vv"] if tool == "rustc" else ["-V"])
-            checks[tool] = dict(command=command, output=command_output(command))
-        if args.cargo_fingerprint != "default":
-            if any(os.environ.get(key) for key in ("RUSTC", "RUSTC_BOOTSTRAP")):
-                raise RuntimeError("Unset RUSTC and RUSTC_BOOTSTRAP for a matched nightly fingerprint trial")
-            if any("-nightly" not in checks[tool]["output"] for tool in ("rustc", "cargo")):
-                raise RuntimeError("Both Cargo and rustc must report nightly for the selected fingerprint toolchain")
+    if args.cargo_toolchain:
+        # rustup run and which fail if absent; neither installs a toolchain.
+        rustc_path = command_output(["rustup", "which", "--toolchain", args.cargo_toolchain, "rustc"])
+    elif shutil.which("rustup"):
+        # Avoid a proxy's implicit download when the repository toolchain
+        # is missing, including during --preflight.
+        rustc_path = command_output(["rustup", "which", "rustc"])
+        command_output(["rustup", "which", "cargo"])
+    for tool in ("rustc", "cargo"):
+        command = tool_command(args, tool) + (["-Vv"] if tool == "rustc" else ["-V"])
+        checks[tool] = dict(command=command, output=command_output(command))
+    if args.cargo_fingerprint != "default":
+        if any(os.environ.get(key) for key in ("RUSTC", "RUSTC_BOOTSTRAP")):
+            raise RuntimeError("Unset RUSTC and RUSTC_BOOTSTRAP for a matched nightly fingerprint trial")
+        if any("-nightly" not in checks[tool]["output"] for tool in ("rustc", "cargo")):
+            raise RuntimeError("Both Cargo and rustc must report nightly for the selected fingerprint toolchain")
     for tool, path in (("cc", args.cc), ("cxx", args.cxx)):
         command = [path, "--version"]
         checks[tool] = dict(command=command, output=command_output(command))
@@ -180,8 +160,8 @@ def preflight(args):
 
 
 def source_hashes(root):
-    paths = [root / name for name in ("Cargo.toml", "Cargo.lock", "MODULE.bazel", ".bazelrc",
-                                      "rust-toolchain.toml", ".cargo/config.toml", ".cargo/config")]
+    paths = [root / name for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
+                                      ".cargo/config.toml", ".cargo/config")]
     return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in paths if path.is_file()}
 
@@ -275,7 +255,6 @@ def main(argv=None):
     # Only these newly allocated output directories can ever be cleaned.
     (ROOT / "target").mkdir(exist_ok=True)
     artifacts = Path(tempfile.mkdtemp(prefix="cold-build-", dir=ROOT / "target"))
-    tools = [args.tool] if args.tool != "both" else ["cargo", "bazel"]
     modes = ["mtime", "content"] if args.cargo_fingerprint == "both" else [args.cargo_fingerprint]
     profiles = [args.cargo_profile]
     if args.cargo_compare_profile is not None:
@@ -285,12 +264,6 @@ def main(argv=None):
     variants = [(profile, mode, f"cargo-profile-{index + 1}" if len(profiles) > 1
                  else "cargo" if mode == "default" else "cargo-" + mode)
                 for index, profile in enumerate(profiles) for mode in modes]
-    bazel = ["bash", "scripts/bazel-trial.sh"]
-    repository_flags = (["--repository_cache=" + str(args.repository_cache.resolve())]
-                        if args.repository_cache else [])
-    flags = ([f"--config={x}" for x in args.bazel_config]
-             + [f"--jobs={args.jobs}", f"--local_resources=cpu={args.jobs}"]
-             + args.bazel_arg + repository_flags + ["--disk_cache=", "--remote_cache="])
     cargo_base = tool_command(args, "cargo") + args.cargo_arg
     workload = (["-p", "diffz", "--bin", "diffz"] if args.cargo_workload == "desktop"
                 else ["--workspace", "--all-features", "--all-targets"])
@@ -302,13 +275,12 @@ def main(argv=None):
                 "RUSTC_WORKSPACE_WRAPPER": "", "CARGO_INCREMENTAL": "1" if args.cargo_incremental == "on" else "0",
                 "CARGO_TARGET_DIR": str(artifacts / "cargo"),
                 "CARGO_BUILD_BUILD_DIR": str(artifacts / "cargo"),
-                "DIFFZ_BAZEL_OUTPUT_ROOT": str(artifacts / "bazel"),
                 "CC": args.cc, "CXX": args.cxx, "CCACHE_DISABLE": "1"}
     if "CARGO_HOME" in base_env:
         base_env["CARGO_HOME"] = str((ROOT / base_env["CARGO_HOME"]).resolve())
     if controls["rustc_path"]:
         base_env["RUSTC"] = controls["rustc_path"]
-    metadata = dict(schema_version=SCHEMA_VERSION, jobs=args.jobs, iterations=args.iterations, tools=tools, cargo_profile=args.cargo_profile,
+    metadata = dict(schema_version=SCHEMA_VERSION, jobs=args.jobs, iterations=args.iterations, cargo_profile=args.cargo_profile,
                     cargo_profiles=profiles, cargo_incremental=base_env["CARGO_INCREMENTAL"],
                     cargo_variants=[dict(profile=profile, fingerprint=mode, label=label)
                                     for profile, mode, label in variants],
@@ -325,7 +297,7 @@ def main(argv=None):
                                           or (key.startswith("CARGO_TARGET_") and key.endswith(("_RUSTFLAGS", "_LINKER")))},
                     host=dict(system=platform.system(), release=platform.release(), machine=platform.machine(),
                               logical_cpus=os.cpu_count()), **controls,
-                    definition="Artifact-cold; dependencies fetched, Bazel JVM warm; wrappers disabled. Reuse builds and artifact copies are separate phases.")
+                    definition="Artifact-cold; dependencies fetched; wrappers disabled. Reuse builds and artifact copies are separate phases.")
     (evidence / "setup.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
     def record(row):
@@ -438,64 +410,50 @@ def main(argv=None):
         for tool, details in controls["tool_versions"].items():
             (evidence / (tool + "-version.log")).write_text(repr(details["command"]) + "\n" + details["output"] + "\n")
         source = add_worktree("seed") if controls["source_snapshot"] else ROOT
-        if "cargo" in tools:
-            run("cargo-fetch", cargo_base + ["fetch", "--locked"], cwd=source)
-        if "bazel" in tools:
-            run("bazel-version", bazel + ["--version"])
-            run("bazel-fetch", bazel + ["fetch", "//:all_build"] + repository_flags)
-            run("bazel-analysis", bazel + ["build", "//:all_build", "--nobuild"] + flags)
+        run("cargo-fetch", cargo_base + ["fetch", "--locked"], cwd=source)
         for i in range(1, args.iterations + 1):
-            for tool in tools if i % 2 else list(reversed(tools)):
-                if tool == "bazel":
-                    run(f"bazel-clean-{i}", bazel + ["clean"])
-                    run(f"bazel-cold-{i}", bazel + ["build", "//:all_build",
-                        "--profile=" + str(evidence / f"bazel-profile-{i}.json.gz")] + flags, phase="build")
-                    continue
-                for profile, mode, label in variants if i % 2 else list(reversed(variants)):
-                    target = artifacts / label
-                    env = cargo_env(mode, target)
-                    command = cargo_command(mode, target)
-                    run(f"{label}-clean-{i}", command + ["clean", "--target-dir", str(target)], cwd=source, env=env,
-                        cargo_profile=profile, scenario="clean", iteration=i)
-                    build(f"{label}-cold-{i}", command, source, env, profile, scenario="cold", iteration=i)
-                    if mode == "default" and len(profiles) == 1:
-                        shutil.copyfile(evidence / f"{label}-cold-{i}-timing.html", evidence / f"cargo-timing-{i}.html")
-                    if "noop" in args.cargo_scenario:
-                        build(f"{label}-noop-{i}", command, source, env, profile, scenario="noop", iteration=i)
-                    if "fresh-worktree" in args.cargo_scenario:
-                        fresh_label = f"{label}-fresh-{i}"
-                        reader = add_worktree(fresh_label)
-                        restored = artifacts / fresh_label
-                        restore(fresh_label + "-restore", target, restored, profile, i)
-                        build(fresh_label, cargo_command(mode, restored), reader, cargo_env(mode, restored), profile,
-                              scenario="fresh-worktree", iteration=i)
-                    for kind, relative, replacements in semantic_probes(args.cargo_scenario, i):
-                        if source not in worktrees:
-                            raise RuntimeError("Semantic probe requires an owned source worktree")
-                        with semantic_edit(source, relative, replacements):
-                            build(f"{label}-edit-{kind}-{i}", command, source, env, profile,
-                                  scenario="edit-" + kind, iteration=i)
-                        build(f"{label}-undo-{kind}-{i}", command, source, env, profile,
-                              scenario="undo-" + kind, iteration=i)
-                    if "error-repair" in args.cargo_scenario:
-                        if source not in worktrees:
-                            raise RuntimeError("Compile-error probe requires an owned source worktree")
-                        name = f"{label}-error-{i}"
-                        with compile_error(source) as edit:
-                            (evidence / (name + "-source.json")).write_text(json.dumps(edit, indent=2) + "\n")
-                            build(name, command, source, env, profile,
-                                  scenario="compile-error", iteration=i, expected_error=True)
-                        build(f"{label}-repair-{i}", command, source, env, profile,
-                              scenario="error-repair", iteration=i)
-        if "cargo" in tools:
-            for profile, mode, label in variants:
-                verification_profile = "test" if profile == "dev" and len(profiles) == 1 else profile
-                run(label + "-tests", cargo_command(mode, artifacts / label) + ["test", "--locked", "--workspace", "--all-features",
-                    "--lib", "--bins", "--tests", f"-j{args.jobs}", "--target-dir", str(artifacts / label)] + profile_flags(profile),
-                    cwd=source, env=cargo_env(mode, artifacts / label), phase="verification",
-                    cargo_profile=verification_profile, scenario="verification")
-        if "bazel" in tools:
-            run("bazel-tests", bazel + ["test", "//:tests", "--cache_test_results=no"] + flags, phase="verification")
+            for profile, mode, label in variants if i % 2 else list(reversed(variants)):
+                target = artifacts / label
+                env = cargo_env(mode, target)
+                command = cargo_command(mode, target)
+                run(f"{label}-clean-{i}", command + ["clean", "--target-dir", str(target)], cwd=source, env=env,
+                    cargo_profile=profile, scenario="clean", iteration=i)
+                build(f"{label}-cold-{i}", command, source, env, profile, scenario="cold", iteration=i)
+                if mode == "default" and len(profiles) == 1:
+                    shutil.copyfile(evidence / f"{label}-cold-{i}-timing.html", evidence / f"cargo-timing-{i}.html")
+                if "noop" in args.cargo_scenario:
+                    build(f"{label}-noop-{i}", command, source, env, profile, scenario="noop", iteration=i)
+                if "fresh-worktree" in args.cargo_scenario:
+                    fresh_label = f"{label}-fresh-{i}"
+                    reader = add_worktree(fresh_label)
+                    restored = artifacts / fresh_label
+                    restore(fresh_label + "-restore", target, restored, profile, i)
+                    build(fresh_label, cargo_command(mode, restored), reader, cargo_env(mode, restored), profile,
+                          scenario="fresh-worktree", iteration=i)
+                for kind, relative, replacements in semantic_probes(args.cargo_scenario, i):
+                    if source not in worktrees:
+                        raise RuntimeError("Semantic probe requires an owned source worktree")
+                    with semantic_edit(source, relative, replacements):
+                        build(f"{label}-edit-{kind}-{i}", command, source, env, profile,
+                              scenario="edit-" + kind, iteration=i)
+                    build(f"{label}-undo-{kind}-{i}", command, source, env, profile,
+                          scenario="undo-" + kind, iteration=i)
+                if "error-repair" in args.cargo_scenario:
+                    if source not in worktrees:
+                        raise RuntimeError("Compile-error probe requires an owned source worktree")
+                    name = f"{label}-error-{i}"
+                    with compile_error(source) as edit:
+                        (evidence / (name + "-source.json")).write_text(json.dumps(edit, indent=2) + "\n")
+                        build(name, command, source, env, profile,
+                              scenario="compile-error", iteration=i, expected_error=True)
+                    build(f"{label}-repair-{i}", command, source, env, profile,
+                          scenario="error-repair", iteration=i)
+        for profile, mode, label in variants:
+            verification_profile = "test" if profile == "dev" and len(profiles) == 1 else profile
+            run(label + "-tests", cargo_command(mode, artifacts / label) + ["test", "--locked", "--workspace", "--all-features",
+                "--lib", "--bins", "--tests", f"-j{args.jobs}", "--target-dir", str(artifacts / label)] + profile_flags(profile),
+                cwd=source, env=cargo_env(mode, artifacts / label), phase="verification",
+                cargo_profile=verification_profile, scenario="verification")
         completed = True
     finally:
         primary_failure = sys.exc_info()[0] is not None
@@ -511,8 +469,6 @@ def main(argv=None):
                 cleanup_errors.append(f"{name}: {error}")
             return False
 
-        if "bazel" in tools:
-            cleanup("bazel-shutdown", bazel + ["shutdown"])
         for path in reversed(worktrees):
             if not cleanup(path.name + "-remove", ["git", "worktree", "remove", str(path)]):
                 retained_worktrees.append(str(path))

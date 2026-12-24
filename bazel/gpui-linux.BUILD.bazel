@@ -1,1 +1,0 @@
-alias(name = "gpui_platform_linux", actual = "@@//:gpui_platform_linux", visibility = ["//visibility:public"])
