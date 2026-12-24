@@ -25,35 +25,65 @@ merge commit, not to the Arch-pin PR's own merge commit, while `sha256sums`
 verifies the generated source archive. Wait for the Arch-pin PR's required
 checks to pass and merge it.
 
-## Linux and macOS release
+## Check macOS
 
-After the Arch-pin PR is green, create the immutable `v<version>` tag at the
-tested Arch-pin merge commit and push it. The tag must match the Cargo workspace
-version and triggers the Linux release workflow, which builds every supported
-release format:
+Public pull requests and pushes to main run Linux CI. Before tagging, run the
+native macOS suite on the tested commit. The maintainer can request it from
+the private build repository. Set `MAC_REPO` to its `owner/repository` name.
 
-- x86_64 RPM
-- x86_64 portable `.tar.gz` archive
-- x86_64 Arch Linux package
-- distro-specific `amd64` DEBs for Debian 12, Debian 13, Ubuntu 24.04 LTS, and
-  Ubuntu 26.04 LTS
-- Apple Silicon `arm64` compressed read-only DMG, ad-hoc signed but not
-  Developer ID signed or notarized
+```sh
+git fetch origin main
+gh workflow run diffz-macos.yml -R "$MAC_REPO" --ref main \
+  -f source=main -f commit="$(git rev-parse origin/main)" -f task=native
+```
 
-The workflow creates the GitHub Release with generated notes and one combined
-`SHA256SUMS` manifest covering all Linux assets and the arm64 macOS DMG.
-The [installer](../scripts/install.sh) selects packages by filename in this
-manifest, so update it when changing the release naming scheme. See
-[Linux](linux.md) for package details and local build instructions.
+For an open owner PR from this repository, use `source=pr/NUMBER`, its exact
+head SHA and `task=test`. Forks and other authors’ PRs cannot use the private
+runner. For the hosted fallback, run **CI** manually on the intended branch.
+Both native checks run `bash scripts/check.sh native`.
 
-A manual workflow dispatch is build-only: it does not create or publish a
-GitHub Release. Never rewrite a release tag; make a new version and tag for a
-correction.
+## Build and publish
 
-## macOS packaging
+Push the immutable `v<version>` tag at the tested Arch-pin merge commit. The
+tag must match the workspace version. The tag push starts the Linux packages
+and installation tests. The public workflows have read-only access.
 
-macOS 15 or newer is required. The `macos` job runs on the officially arm64
-`macos-15` runner and runs `scripts/package-macos.sh`, which creates the
-`diffz-<version>-macos-arm64.dmg` asset and its adjacent `SHA256SUMS` entry.
-The app is ad-hoc signed for this release path; it is not Developer ID signed
-or notarized.
+Use Python 3.11 or newer and a current GitHub CLI signed in as the owner.
+Run the release helper from a trusted checkout. It starts a private Mac build,
+waits for both builds and verifies all eight packages. The first command
+prints the Mac run ID. Substitute that number for `ID` in the second command.
+
+```sh
+python3 scripts/release.py vX.Y.Z --mac-repo "$MAC_REPO"
+python3 scripts/release.py vX.Y.Z --mac-repo "$MAC_REPO" --mac-run ID --publish
+```
+
+Only `--publish` creates the release. It repeats verification and publishes
+the packages with generated notes and one `SHA256SUMS` file. The maintainer’s
+local GitHub CLI is the only step with access to both repositories. No
+publishing credentials go to the Mac guest.
+
+- For a GitHub-hosted Apple Silicon build, replace `--mac-repo "$MAC_REPO"`
+  with `--hosted` in both commands. This dispatches **Package macOS on GitHub**
+  on the tag. The hosted job is manual only.
+- If the helper is interrupted, pass the printed `--mac-run ID` to reuse that
+  build. For a failed private build, omit the ID to request a fresh guest.
+  Re-run failed Linux jobs on the original tag run. Artifacts expire after
+  three days. Never move a published tag.
+
+## Verification
+
+The helper requires the Linux tag run, including the Fedora smoke test, and
+a successful Mac package run for the same commit. It checks every file
+against its builder’s SHA-256 before assembling the public manifest. A
+missing, extra or mismatched package stops publication. Checksums detect
+transfer errors. They do not authenticate a compromised builder.
+
+The release includes an x86_64 RPM, portable archive, Arch package, four
+amd64 DEBs (Debian 12 and 13, Ubuntu 24.04 and 26.04), and an Apple Silicon
+DMG. Keep the expected names in [the helper](../scripts/release.py) and
+[the installer](../scripts/install.sh) in sync with the package recipes.
+
+The DMG requires macOS 15 or newer. `scripts/package-macos.sh` verifies the
+app’s ad hoc signature and architecture. The app has no Developer ID
+signature or notarization.

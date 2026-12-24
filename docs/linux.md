@@ -84,7 +84,7 @@ these libraries are loaded dynamically, outside automatic ELF dependencies.
 The gate checks those requirements in the built RPM before installation, then
 checks linked libraries, `--version`, `--help`, patch inspection, and the installed
 desktop entry, AppStream metadata, icon, license, and third-party notices.
-A failed smoke job blocks the existing GitHub release publication. This is
+A failed smoke job blocks [release publication](releasing.md). This is
 headless installation coverage; GPU rendering and live Wayland/X11 behavior
 still need separate desktop validation.
 
@@ -98,8 +98,8 @@ documented Vulkan setup. EGL is not required for the Vulkan path.
 
 Pull requests that change Fedora build or packaging inputs run these same
 build and smoke jobs. They upload workflow artifacts for inspection, skip the
-other release platforms, and cannot publish a release. Publication still runs
-only for version-tag pushes after all release jobs pass.
+other release platforms, and cannot publish a release. The release helper requires a
+successful Linux tag build and a verified macOS package.
 
 The smoke helper is intended for a disposable Fedora container: it installs
 the RPM into the running system. Its regression tests use mocked package

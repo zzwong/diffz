@@ -176,6 +176,9 @@ Interface code in `crates/ui` styles text and colour through
 weight, opacity or Kit variant is added outside `design/`. A change to pixels
 comes with matched before and after screenshots.
 
+Pull requests run Linux CI. Maintainers can request a separate
+[macOS check](docs/releasing.md#check-macos).
+
 For desktop changes, run `make check-native` on macOS and try the affected
 interaction. Keep PRs focused, add regression tests where useful, and mention
 what you tested. A change that claims a memory or CPU effect includes the

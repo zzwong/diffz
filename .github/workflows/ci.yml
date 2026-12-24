@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,6 +42,8 @@ jobs:
             exit 0
           fi
           sh scripts/verify-vendor-replay.sh --fetch
+      - name: Test release verification
+        run: python3 -B scripts/tests/test_release.py -v
       - name: Check RPM smoke gate regressions
         run: python3 scripts/tests/test_smoke_linux_rpm.py -v
       - name: Check development installer fixtures
@@ -203,9 +205,9 @@ jobs:
           include-hidden-files: false
           compression-level: 6
 
-  # The patched macOS backend must compile when upgrading the shared GPUI stack.
-  # Release packaging is tag/manual-only, so it cannot guard dependency PRs.
+  # Hosted fallback for maintainers. Public pushes and PRs only use Linux.
   macos:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     # A cold cache (any Cargo.lock change) means the feature-matrix tests plus
     # debug/release builds take over 45 minutes. rust-cache saves only after a job
@@ -227,13 +229,5 @@ jobs:
         run: python3 scripts/prepare-ci-rust.py
       - name: Cache Cargo registry and dependency artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Test every macOS crate with all features (PR)
-        if: ${{ github.event_name == 'pull_request' }}
-        run: cargo test --locked --workspace --all-features
-      - name: Lint every macOS crate with all features (PR)
-        if: ${{ github.event_name == 'pull_request' }}
-        run: cargo clippy --locked --workspace --all-features --all-targets -- -D warnings
-      # Full feature-matrix + release build runs on main pushes and manual runs.
       - name: Run the complete macOS native check suite
-        if: ${{ github.event_name != 'pull_request' }}
-        run: RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER= bash scripts/check.sh native
+        run: RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' bash scripts/check.sh native
