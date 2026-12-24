@@ -40,7 +40,10 @@ gh workflow run diffz-macos.yml -R "$MAC_REPO" --ref main \
 For an open owner PR from this repository, use `source=pr/NUMBER`, its exact
 head SHA and `task=test`. Forks and other authors’ PRs cannot use the private
 runner. For the hosted fallback, run **CI** manually on the intended branch.
-Both native checks run `bash scripts/check.sh native`.
+The hosted fallback runs `bash scripts/check.sh native`. The private workflow
+runs the same checks in two fresh guests. The first runs `core-release` for
+formatting, core checks and the release build. The second runs `workspace`
+for all-feature tests, Clippy and the debug build. Both must pass.
 
 ## Build and publish
 
