@@ -1,4 +1,4 @@
-name: Release artifacts
+name: Linux release artifacts
 
 on:
   # Qualify Fedora changes with the same build and clean-runtime jobs as releases.
@@ -88,9 +88,7 @@ jobs:
             dist/*.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error
-          # Only later jobs in this run read these, and the GitHub release keeps the
-          # published copy. Pull requests stay read-only, so expiry does the cleanup.
-          retention-days: 1
+          retention-days: 3
 
   # Start from the base image again so build dependencies cannot hide missing
   # runtime requirements. Reuse exactly the RPM uploaded by the Linux build.
@@ -170,96 +168,3 @@ jobs:
   debian:
     if: ${{ github.event_name != 'pull_request' }}
     uses: ./.github/workflows/debian-packages.yml
-
-  macos:
-    if: ${{ github.event_name != 'pull_request' }}
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Build macOS DMG
-        # Kache's cache is local to the runner, so bootstrapping it only adds time.
-        run: bash scripts/package-macos.sh
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: diffz-macos-release
-          path: |
-            target/dist/**/*.dmg
-            target/dist/**/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 3
-
-  publish:
-    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    needs: [linux, linux-smoke, arch, debian, macos]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Download release artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: diffz-*
-          path: artifacts
-          merge-multiple: false
-
-      - name: Collect release assets and generate checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          rm -rf release
-          mkdir release
-
-          declare -A seen=()
-          asset_count=0
-          while IFS= read -r -d '' source; do
-            basename="${source##*/}"
-            published_basename="${basename//\~/.}"
-            if [[ -n "${seen[$published_basename]+x}" ]]; then
-              echo "Duplicate release asset basename: $published_basename" >&2
-              exit 1
-            fi
-            seen["$published_basename"]=1
-            cp -- "$source" "release/$published_basename"
-            asset_count=$((asset_count + 1))
-          done < <(
-            find artifacts -type f \( \
-              -name '*.deb' -o \
-              -name '*.rpm' -o \
-              -name '*.tar.gz' -o \
-              -name '*.pkg.tar.zst' -o \
-              -name '*.dmg' \
-            \) -print0
-          )
-
-          if (( asset_count == 0 )); then
-            echo 'No release assets found.' >&2
-            exit 1
-          fi
-
-          (
-            cd release
-            mapfile -d '' asset_names < <(
-              find . -maxdepth 1 -type f \( \
-                -name '*.deb' -o \
-                -name '*.rpm' -o \
-                -name '*.tar.gz' -o \
-                -name '*.pkg.tar.zst' -o \
-                -name '*.dmg' \
-              \) -printf '%f\0' | LC_ALL=C sort -z
-            )
-            sha256sum -- "${asset_names[@]}" | LC_ALL=C sort -k2,2 > SHA256SUMS
-          )
-
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" release/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --verify-tag \
-            --generate-notes \
-            --title "diffz $GITHUB_REF_NAME"

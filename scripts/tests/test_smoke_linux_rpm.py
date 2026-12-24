@@ -346,12 +346,12 @@ class ReleaseWiringTests(unittest.TestCase):
     def job(self, name):
         return self.section(name, indent=2, source=self.section("jobs"))
 
-    def test_fresh_smoke_consumes_build_artifact_and_gates_existing_publish(self):
+    def test_fresh_smoke_consumes_build_artifact(self):
         build = self.job("linux")
         self.assertIn("    container: fedora:44\n", build)
         self.assertIn("cargo build --locked --release -p diffz\n", build)
         self.assertIn("name: diffz-linux-release\n", build)
-        self.assertIn("retention-days: 1\n", build)
+        self.assertIn("retention-days: 3\n", build)
         smoke = self.job("linux-smoke")
         self.assertIn("    needs: linux\n", smoke)
         self.assertIn("    container: fedora:44\n", smoke)
@@ -360,12 +360,6 @@ class ReleaseWiringTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", smoke)
         self.assertNotIn("cargo ", smoke)
         self.assertNotIn("dnf ", smoke)
-        publish = self.job("publish")
-        needs = re.search(r"(?m)^    needs: \[([^\]]+)\]$", publish)
-        self.assertIsNotNone(needs)
-        self.assertIn("linux-smoke", [name.strip() for name in needs.group(1).split(",")])
-        self.assertNotIn("always()", publish)
-        self.assertEqual(self.workflow.count('gh release create '), 1)
 
     def test_pull_requests_cover_fedora_build_and_packaging_inputs(self):
         events = self.section("on")
@@ -398,28 +392,23 @@ class ReleaseWiringTests(unittest.TestCase):
                 self.assertNotRegex(job, r"(?m)^    (if|permissions):")
                 self.assertIn("          persist-credentials: false\n", job)
                 self.assertNotIn("secrets.", job)
-        for name in ("arch", "debian", "macos"):
+        for name in ("arch", "debian"):
             with self.subTest(job=name):
                 self.assertIn(
                     "    if: ${{ github.event_name != 'pull_request' }}\n",
                     self.job(name),
                 )
 
-    def test_publication_remains_exclusive_to_version_tag_pushes(self):
+    def test_release_builds_are_read_only_and_linux_only(self):
         events = self.section("on")
         self.assertEqual(
             self.section("push", indent=2, source=events).strip(),
             "tags:\n      - 'v*'",
         )
         self.assertIn("  workflow_dispatch:\n", events)
-        publish = self.job("publish")
-        self.assertIn(
-            "    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}\n",
-            publish,
-        )
-        self.assertIn("    needs: [linux, linux-smoke, arch, debian, macos]\n", publish)
-        self.assertIn("      contents: write\n", publish)
-        self.assertEqual(self.workflow.count("contents: write"), 1)
+        self.assertNotIn("contents: write", self.workflow)
+        self.assertNotIn("gh release create", self.workflow)
+        self.assertNotIn("macos", self.workflow)
 
 
 if __name__ == "__main__":
