@@ -23,6 +23,10 @@ bash scripts/check.sh core     # fmt, core/adapter/CLI tests, clippy without GPU
 bash scripts/check.sh native   # core checks plus full workspace tests and release build
 ```
 
+`scripts/check.sh` runs tests with `cargo nextest` when it is installed and with
+`cargo test` otherwise. On a many-core machine, prefer
+`cargo nextest run --workspace --all-features` for the full suite.
+
 `scripts/check.sh core` builds `diffz` without the `desktop` feature, so run
 `cargo build -p diffz` before launching the app afterwards. `make check` and
 `make check-native` run the same gates through the pinned Kache 2.4.0 workflow;
