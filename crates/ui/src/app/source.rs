@@ -1471,6 +1471,7 @@ impl Workbench {
             self.select_scoped(id, cx);
             return;
         }
+        self.browser.reveal(&id);
         self.show_file(id, cx);
         self.fetch_blame(cx);
         self.schedule_view_save(cx);

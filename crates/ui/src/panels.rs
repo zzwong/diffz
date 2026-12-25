@@ -6,7 +6,8 @@ use crate::{
     commands::{COMMANDS, Command, SHEET, SheetGroup, SheetKeys, display_key},
     design::{
         self, ButtonStyle, Modal, NoticeTone, Role as Ty, TypeStyle, button, empty, field,
-        icon_button, key_hints, list_row, modal, notice, section_heading, section_label,
+        icon_button, key_hints, list_row, modal, notice, panel_label, section_heading,
+        section_label,
     },
     theme::{Ground, Ink, Skin},
 };
@@ -28,6 +29,7 @@ fn hints(id: &'static str, keys: &[(&str, &str)], enter: &str, skin: Skin) -> St
 /// A line of small muted text under a control.
 fn caption(text: impl Into<SharedString>, skin: Skin) -> Div {
     div()
+        .px(design::TEXT_EDGE)
         .ty(Ty::Caption)
         .text_color(skin.ink(Ink::Muted, skin.ground(ON)))
         .child(text.into())
@@ -340,35 +342,41 @@ impl Workbench {
                 .into_any_element(),
             );
         }
+        let now = crate::home_state::now_unix_secs();
         let mut list = div().flex().flex_col().gap(design::SPACE_2);
         for (ix, recent) in self.recent.iter().enumerate() {
             let id = recent.id.clone();
             let remove = id.clone();
             let active = self.active.as_ref().is_some_and(|a| a.snapshot.id == id);
             list = list.child(
-                list_row(("switch-recent", ix), recent.title.clone(), skin)
+                list_row(
+                    ("switch-recent", ix),
+                    crate::home_state::short_title(&recent.title),
+                    skin,
+                )
+                .on(ON)
+                .detail(recent_detail(recent, now))
+                .tooltip(recent.title.clone())
+                .pickable()
+                .current(active)
+                .on_click(cx.listener(move |a, _, w, c| {
+                    a.diff_focus.focus(w, c);
+                    a.open(OpenRequest::Resume(id.clone()), false, c)
+                }))
+                .accessory(
+                    icon_button(
+                        ("remove-recent", ix),
+                        IconName::Close,
+                        format!("Remove {} from history", recent.title),
+                        skin,
+                    )
+                    .style(ButtonStyle::Quiet)
                     .on(ON)
-                    .tooltip(recent.title.clone())
-                    .pickable()
-                    .current(active)
-                    .on_click(cx.listener(move |a, _, w, c| {
-                        a.diff_focus.focus(w, c);
-                        a.open(OpenRequest::Resume(id.clone()), false, c)
-                    }))
-                    .accessory(
-                        icon_button(
-                            ("remove-recent", ix),
-                            IconName::Close,
-                            format!("Remove {} from history", recent.title),
-                            skin,
-                        )
-                        .style(ButtonStyle::Quiet)
-                        .on(ON)
-                        .tooltip("Remove from recent history")
-                        .on_click(
-                            cx.listener(move |a, _, _, c| a.hide_recent(Some(remove.clone()), c)),
-                        ),
+                    .tooltip("Remove from recent history")
+                    .on_click(
+                        cx.listener(move |a, _, _, c| a.hide_recent(Some(remove.clone()), c)),
                     ),
+                ),
             );
         }
         body.push(list.into_any_element());
@@ -724,28 +732,17 @@ impl Workbench {
                 "Review unstaged changes together with new files.".into(),
             ),
         };
+        if !providers.is_empty() {
+            body.push(remote.into_any_element());
+        }
         body.push(
             div()
                 .flex()
                 .flex_col()
-                .child(section_label("open-address-label", label.clone(), skin, ON))
+                .child(panel_label("open-address-label", label.clone(), skin, ON).pt(px(0.)))
                 .child(field("open-address", label, &self.open_input, skin).on(ON))
                 .into_any_element(),
         );
-        if !providers.is_empty() {
-            body.push(remote.into_any_element());
-        }
-        body.push(match &self.detected {
-            Some(found) => notice(
-                "open-detected",
-                NoticeTone::Accent,
-                format!("Detected: {found}"),
-                skin,
-            )
-            .on(ON)
-            .into_any_element(),
-            None => caption(help, skin).into_any_element(),
-        });
         if self.source_mode == SourceMode::Compare {
             let labelled = |id: &'static str, name: &'static str, input| {
                 div()
@@ -753,7 +750,7 @@ impl Workbench {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(section_label(format!("{id}-label"), name, skin, ON))
+                    .child(panel_label(format!("{id}-label"), name, skin, ON))
                     .child(field(id, name, input, skin).on(ON))
             };
             body.push(
@@ -776,7 +773,7 @@ impl Workbench {
         )
         .style(ButtonStyle::Primary)
         .on(ON)
-        .reason_beside();
+        .reason_in_tooltip();
         let open = if self.loading {
             open.disabled("Press Esc to cancel.")
         } else if self.open_input.read(cx).value().trim().is_empty() {
@@ -784,17 +781,36 @@ impl Workbench {
         } else {
             open.on_click(cx.listener(|a, _, _, cx| a.submit_open(cx)))
         };
-        body.push(div().flex().justify_end().child(open).into_any_element());
-        body.push(section_label("local-sources", "On this computer", skin, ON).into_any_element());
+        let hint = match &self.detected {
+            Some(found) => notice(
+                "open-detected",
+                NoticeTone::Accent,
+                format!("Detected: {found}"),
+                skin,
+            )
+            .on(ON)
+            .into_any_element(),
+            None => caption(help, skin).into_any_element(),
+        };
+        body.push(
+            div()
+                .flex()
+                .items_center()
+                .gap(design::SPACE_12)
+                .child(div().flex_1().min_w_0().child(hint))
+                .child(open)
+                .into_any_element(),
+        );
+        body.push(panel_label("local-sources", "On this computer", skin, ON).into_any_element());
         body.push(local.into_any_element());
-        body.push(section_label("open-samples", "Try a sample", skin, ON).into_any_element());
+        body.push(panel_label("open-samples", "Try a sample", skin, ON).into_any_element());
         let mut samples = div().flex().flex_wrap().gap(design::SPACE_8);
         for (id, label) in [
             ("F01", "Markdown"),
             ("F02", "Long URL"),
             ("F03", "Unicode"),
-            ("F07", "Split diff"),
-            ("F18", "Review flow"),
+            ("F07", "Split Diff"),
+            ("F18", "Review Flow"),
         ] {
             samples = samples.child(
                 button(format!("fixture-{id}"), label, skin)
@@ -809,7 +825,7 @@ impl Workbench {
         body.push(samples.into_any_element());
         if !self.recent.is_empty() {
             body.push(
-                section_label(
+                panel_label(
                     "open-recent",
                     "Recent reviews · stored on this device",
                     skin,
@@ -818,17 +834,24 @@ impl Workbench {
                 .into_any_element(),
             );
         }
+        let now = crate::home_state::now_unix_secs();
         let mut recents = div().flex().flex_col().gap(design::SPACE_2);
         for (ix, recent) in self.recent.iter().take(6).enumerate() {
             let id = recent.id.clone();
             recents = recents.child(
-                list_row(("recent", ix), recent.title.clone(), skin)
-                    .on(ON)
-                    .pickable()
-                    .on_click(cx.listener(move |a, _, w, c| {
-                        a.diff_focus.focus(w, c);
-                        a.open(OpenRequest::Resume(id.clone()), false, c)
-                    })),
+                list_row(
+                    ("recent", ix),
+                    crate::home_state::short_title(&recent.title),
+                    skin,
+                )
+                .tooltip(recent.title.clone())
+                .on(ON)
+                .detail(recent_detail(recent, now))
+                .pickable()
+                .on_click(cx.listener(move |a, _, w, c| {
+                    a.diff_focus.focus(w, c);
+                    a.open(OpenRequest::Resume(id.clone()), false, c)
+                })),
             );
         }
         body.push(recents.into_any_element());
@@ -946,6 +969,22 @@ impl Workbench {
         )
     }
 }
+/// How far a saved review got and when it was last open, as Home says it.
+fn recent_detail(recent: &diffz_core::provider::RecentSession, now: i64) -> String {
+    let age = crate::home_state::format_relative_age(recent.updated_at, now);
+    let (text, _) = crate::home_state::progress_line(
+        recent.reviewed_files,
+        recent.total_files,
+        recent.draft_count,
+        &age,
+    );
+    if text.is_empty() {
+        "Saved review".into()
+    } else {
+        text
+    }
+}
+
 /// Split the sheet's groups between two columns of about the same height, in
 /// the order they are written.
 fn sheet_split(groups: &[SheetGroup]) -> usize {

@@ -63,17 +63,21 @@ pub fn parse_gh_auth_status(stdout: &[u8], stderr: &[u8], success: bool) -> Prov
             || lower.contains("connection")
         {
             ToolStatus::Offline
+        } else if lower.contains("rate limit") {
+            // gh calls the token invalid when GitHub refuses the check itself.
+            ToolStatus::Error
         } else {
             ToolStatus::Unauthenticated
         };
         ProviderHealth {
             tool: "gh".into(),
             status,
-            detail: if status == ToolStatus::Offline {
-                "offline".into()
-            } else {
-                "sign in needed".into()
-            },
+            detail: match status {
+                ToolStatus::Offline => "offline",
+                ToolStatus::Error => "rate limited",
+                _ => "sign in needed",
+            }
+            .into(),
             fix_command: (status == ToolStatus::Unauthenticated).then(|| "gh auth login".into()),
         }
     }

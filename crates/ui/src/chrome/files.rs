@@ -564,6 +564,15 @@ impl Workbench {
         cx.notify();
     }
     pub(crate) fn files(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.active.is_none() && !self.scoped() {
+            // Loading or failed: there are no files to list, count or mark yet.
+            return div()
+                .w(px(self.files_width))
+                .h_full()
+                .flex_shrink_0()
+                .bg(self.skin().reader_rail().surface)
+                .into_any_element();
+        }
         let tree = self.tree();
         let rows = tree.rows.clone();
         let stats = self.displayed_stats().cloned();
@@ -1168,7 +1177,7 @@ impl Workbench {
                 .min_h_0(),
             )
             .when(display.is_none() && self.files_visible, |d| {
-                d.child(self.review_links(window, cx))
+                d.child(self.review_links(cx))
             })
             .into_any_element()
     }

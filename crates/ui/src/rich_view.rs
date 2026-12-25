@@ -3,7 +3,7 @@
 //! Read-only; commenting and selection live in the source view.
 use crate::{
     app::Workbench,
-    design::{Role as Ty, SPACE_8, SPACE_20, TypeStyle, markdown_style_sized},
+    design::{Role as Ty, SPACE_4, SPACE_6, SPACE_8, SPACE_20, TypeStyle, markdown_style_sized},
     reader::file_note,
     theme::{Ground, Ink, Skin, Tone},
     viewport::{BAR, thumb_color, vertical_thumb},
@@ -27,11 +27,22 @@ pub struct RichCache {
     pub list: ListState,
 }
 impl Workbench {
+    /// A lens links to source lines, which only the source view can place. Its overview and
+    /// settings pages link to nothing in the open file.
+    pub(crate) fn lens_reads_source(&self) -> bool {
+        self.lenses.open
+            && !matches!(self.lenses.page, "" | "settings")
+            && self.inspector_visible
+            && self.panel != crate::app::Panel::Preview
+            && self.shown_kind() == crate::review_panels::ContextKind::Lenses
+    }
+
     /// Set when the open file is prose and the rich setting is enabled.
     pub(crate) fn rich_active(&self) -> bool {
         !self.scoped()
             && self.settings.rich
             && !self.at_report_target()
+            && !self.lens_reads_source()
             && self.viewport.as_ref().is_some_and(|v| {
                 let v = v.borrow();
                 v.snapshot
@@ -114,7 +125,7 @@ impl Workbench {
             .min_h_0()
             .key_context("WorkbenchDiff")
             .track_focus(&self.diff_focus)
-            .px_6()
+            .px(SPACE_20)
             .content_size(font)
             .text_color(skin.text)
             // The list handles its own scrolling first (children bubble ahead of parents); here we
@@ -192,7 +203,7 @@ impl Workbench {
                             }
                         }
                     };
-                    row.w_full().py_1p5().into_any_element()
+                    row.w_full().py(SPACE_6).into_any_element()
                 })
                 .size_full(),
             )
@@ -419,7 +430,7 @@ fn gap(count: u32, skin: &Skin) -> Div {
         .h_flex()
         .items_center()
         .gap(SPACE_8)
-        .py_1()
+        .py(SPACE_4)
         .ty(Ty::Caption)
         .text_color(skin.ink(Ink::Muted, skin.ground(Ground::Base)))
         .child(rule())
@@ -431,7 +442,7 @@ fn gap(count: u32, skin: &Skin) -> Div {
 }
 /// Unified layout: a changed block puts removed text over added text.
 fn stacked_row(i: usize, b: &RichBlock, skin: &Skin, font: f32, html: bool) -> Div {
-    let mut row = div().v_flex().gap_1();
+    let mut row = div().v_flex().gap(SPACE_4);
     match b.kind {
         RichKind::Same => {
             if let Some(text) = &b.new {
@@ -509,8 +520,8 @@ fn split_row(i: usize, b: &RichBlock, skin: &Skin, font: f32, html: bool) -> Div
         .flex_row()
         .items_start()
         .w_full()
-        .child(side(("rich-old", i), b.old.as_ref(), old_tint).pr_1p5())
-        .child(side(("rich-new", i), b.new.as_ref(), new_tint).pl_1p5())
+        .child(side(("rich-old", i), b.old.as_ref(), old_tint).pr(SPACE_6))
+        .child(side(("rich-new", i), b.new.as_ref(), new_tint).pl(SPACE_6))
 }
 /// One block of prose, in the shared Markdown style at the size the reader chose for code. A
 /// changed block takes the tint of its tone over the diff's ground.
@@ -526,8 +537,8 @@ fn cell(
     div()
         .w_full()
         .min_w_0()
-        .px_2()
-        .py_1()
+        .px(SPACE_8)
+        .py(SPACE_4)
         .when_some(tint, |d, tone| d.bg(skin.tint(tone, Ground::Base)))
         .child(if html {
             TextView::html(id, text.to_owned())

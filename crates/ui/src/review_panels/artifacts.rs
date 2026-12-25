@@ -171,7 +171,6 @@ impl Workbench {
                     let row =
                         list_row(("artifact-row", summary.number), summary.name.clone(), skin)
                             .detail(format_artifact_meta(summary, head_oid))
-                            .cursor(selected)
                             .current(selected)
                             .on_click(
                                 cx.listener(move |a, _, _, cx| a.select_artifact(number, cx)),
@@ -415,11 +414,8 @@ impl Workbench {
                         list.item(
                             ("artifact-rev-btn", ver),
                             button(("artifact-version-btn", ver), label, skin)
-                                .style(if selected {
-                                    ButtonStyle::Primary
-                                } else {
-                                    ButtonStyle::Quiet
-                                })
+                                .style(ButtonStyle::Quiet)
+                                .selected(selected)
                                 .on(on)
                                 .on_click(cx.listener(move |a, _, _, cx| {
                                     a.select_artifact_version(ver, cx);

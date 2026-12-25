@@ -103,21 +103,21 @@ impl Workbench {
                     .v_flex()
                     .min_w_0()
                     .when(!narrow, |d| d.flex_1())
-                    .rounded_md()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(if current { skin.accent } else { skin.border })
                     .cursor_pointer()
                     .hover(move |s| s.bg(skin.raised))
                     .child(
                         div()
-                            .px_2()
+                            .px(SPACE_8)
                             .h(px(22.))
                             .truncate()
                             .ty(Ty::Caption)
                             .text_color(skin.muted)
                             .child(side),
                     )
-                    .child(div().px_2().h(px(22.)).truncate().child(title))
+                    .child(div().px(SPACE_8).h(px(22.)).truncate().child(title))
                     .child(bars)
                     .on_click(cx.listener(move |a, _, _, cx| {
                         a.lenses.reverse = rev;
@@ -175,7 +175,7 @@ impl Workbench {
         let pair = if narrow {
             div()
                 .v_flex()
-                .gap_1()
+                .gap(SPACE_4)
                 .flex_shrink_0()
                 .items_stretch()
                 .child(from_panel)

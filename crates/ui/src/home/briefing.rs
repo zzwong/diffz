@@ -1,13 +1,13 @@
 use super::center::command_line;
 use super::state::{
     HomeRow, clamp_selection, format_relative_age, needs_github_signin, now_unix_secs,
-    progress_line,
+    progress_line, short_title,
 };
 use crate::app::Workbench;
 use crate::design::{
     Button, ButtonStyle, NoticeTone, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16, TypeStyle,
     arrow_between, button, card, chip, empty, icon_button, loading, markdown, note, notice,
-    panel_header, section_heading, sheet_shadow,
+    panel_empty, panel_header, section_heading, sheet_shadow,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{
@@ -116,7 +116,7 @@ impl Workbench {
                         .on(ground)
                         .first(),
                 )
-                .child(empty(
+                .child(panel_empty(
                     "brief-connect-note",
                     "Your queue, starred repos, and PR briefings appear here once gh is signed in.",
                     skin,
@@ -127,7 +127,6 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .gap(SPACE_8)
-                        .px(SPACE_8)
                         .child(command_line("gh auth login", skin, ground))
                         .child(
                             button("briefing-copy-gh", "Copy", skin)
@@ -395,6 +394,28 @@ impl Workbench {
                             skin,
                             ground,
                         )));
+                    } else if self.home.briefing_failed.as_ref() == Some(&key) && !self.home.offline
+                    {
+                        body = body.child(
+                            div().mt(SPACE_12).child(
+                                notice(
+                                    "brief-failed",
+                                    NoticeTone::Warning,
+                                    "This briefing could not be loaded.",
+                                    skin,
+                                )
+                                .on(ground)
+                                .action(
+                                    button("brief-retry", "Retry", skin)
+                                        .style(ButtonStyle::Quiet)
+                                        .on(ground)
+                                        .on_click(cx.listener(|a, _, _, c| {
+                                            a.ensure_home_briefing(c);
+                                            c.notify();
+                                        })),
+                                ),
+                            ),
+                        );
                     } else if self.home.offline {
                         body = body.child(div().mt(SPACE_12).child(note(
                             "brief-offline",
@@ -464,7 +485,7 @@ impl Workbench {
                             div()
                                 .ty(Ty::Title)
                                 .text_color(skin.ink(Ink::Text, fill))
-                                .child(s.title.clone()),
+                                .child(short_title(&s.title)),
                         );
                     if !text.is_empty() {
                         top = top.child(figures_line(text, figures, skin, ground));

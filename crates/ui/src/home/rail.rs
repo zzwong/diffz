@@ -1,8 +1,8 @@
 use super::state::{HomeNav, filter_starred, inbox_counts, local_repo_count};
 use crate::app::Workbench;
 use crate::design::{
-    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_6, SPACE_8, SPACE_12, Status, TypeStyle,
-    button, chip, empty, field, icon_button, list_row, loading, section_label, status_mark,
+    ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_6, SPACE_8, SPACE_12, Status, TypeStyle, chip,
+    empty, field, icon_button, list_row, loading, section_label, status_mark,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::home::{HomeCache, QueueBucket, ToolStatus};
@@ -19,7 +19,6 @@ fn group_header(
     text: &'static str,
     count: usize,
     skin: Skin,
-    leading: Option<AnyElement>,
     trailing: Vec<AnyElement>,
 ) -> Div {
     let muted = skin.ink(Ink::Muted, skin.ground(Ground::Surface));
@@ -28,7 +27,6 @@ fn group_header(
         .items_center()
         .gap(SPACE_2)
         .pr(SPACE_4)
-        .children(leading)
         .child(
             section_label(id, text, skin, Ground::Surface)
                 .flex()
@@ -89,7 +87,7 @@ impl Workbench {
                     c.notify();
                 }));
             if let Some(text) = badge {
-                row = row.accessory(chip(
+                row = row.badge(chip(
                     SharedString::from(format!("{id}-badge")),
                     text,
                     Some(Tone::Warn),
@@ -165,7 +163,6 @@ impl Workbench {
                 "Saved",
                 saved.len(),
                 skin,
-                None,
                 vec![
                     icon_button(
                         "home-add-repo-toggle",
@@ -188,7 +185,7 @@ impl Workbench {
             ));
             if self.home.add_repo_open {
                 scroll_col = scroll_col.child(
-                    div().pb(SPACE_4).child(
+                    div().py(SPACE_4).child(
                         field(
                             "home-add-repo-field",
                             "Repository to save",
@@ -293,49 +290,37 @@ impl Workbench {
                 );
             }
             trailing.push(
-                button("home-star-hide", "Hide", skin)
-                    .style(ButtonStyle::Quiet)
-                    .tooltip("Hide Starred repositories")
-                    .on_click(cx.listener(|a, _, _, c| {
-                        a.settings.home.show_starred = false;
-                        a.save_settings(c);
-                        a.status = "Starred repos hidden · re-enable in Customize Home".into();
-                        c.notify();
-                    }))
-                    .into_any_element(),
+                icon_button(
+                    "home-star-collapse",
+                    if collapsed {
+                        IconName::ChevronRight
+                    } else {
+                        IconName::ChevronDown
+                    },
+                    if collapsed {
+                        "Expand Starred"
+                    } else {
+                        "Collapse Starred"
+                    },
+                    skin,
+                )
+                .style(ButtonStyle::Quiet)
+                .on_click(cx.listener(|a, _, _, c| {
+                    a.home.starred_collapsed = !a.home.starred_collapsed;
+                    c.notify();
+                }))
+                .into_any_element(),
             );
             scroll_col = scroll_col.child(group_header(
                 "home-starred-label",
                 "Starred",
                 starred.len(),
                 skin,
-                Some(
-                    icon_button(
-                        "home-star-collapse",
-                        if collapsed {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        },
-                        if collapsed {
-                            "Expand Starred"
-                        } else {
-                            "Collapse Starred"
-                        },
-                        skin,
-                    )
-                    .style(ButtonStyle::Quiet)
-                    .on_click(cx.listener(|a, _, _, c| {
-                        a.home.starred_collapsed = !a.home.starred_collapsed;
-                        c.notify();
-                    }))
-                    .into_any_element(),
-                ),
                 trailing,
             ));
             if !collapsed {
                 scroll_col = scroll_col.child(
-                    div().pb(SPACE_4).child(
+                    div().py(SPACE_4).child(
                         field(
                             "home-starred-field",
                             "Filter starred repositories",
@@ -406,10 +391,15 @@ impl Workbench {
             .border_t_1()
             .border_color(skin.border);
         let fill = skin.ground(ground);
+        // A tool that works needs no row of its own.
+        let mut unhealthy = false;
         for h in &self.home.health {
-            if h.tool == "glab" && !self.settings.home.show_gitlab {
+            if h.status == ToolStatus::Ready
+                || (h.tool == "glab" && !self.settings.home.show_gitlab)
+            {
                 continue;
             }
+            unhealthy = true;
             health_box = health_box.child(
                 div()
                     .flex()
@@ -435,24 +425,6 @@ impl Workbench {
                     ),
             );
         }
-        if self.home.health.is_empty() {
-            // Plain text: a spinner here would keep the idle window redrawing while the
-            // tool check has not answered.
-            health_box = health_box.child(
-                div()
-                    .ty(Ty::Caption)
-                    .text_color(skin.ink(Ink::Muted, fill))
-                    .child("Checking gh / git…"),
-            );
-        }
-
-        let customize = list_row("home-rail-customize", "Customize Home", skin)
-            .role(Role::Button)
-            .leading(Icon::new(IconName::Settings))
-            .current(self.home.customize_open && self.home.customize_from_rail)
-            .focus_handle(&self.home.customize_rail_button)
-            .on_click(cx.listener(|a, _, w, c| a.toggle_home_customize(true, w, c)));
-
         div()
             .flex()
             .flex_col()
@@ -462,15 +434,7 @@ impl Workbench {
             .bg(skin.surface)
             .child(nav)
             .child(scroll_col)
-            .child(health_box)
-            .child(
-                div().p(SPACE_8).child(
-                    div()
-                        .relative()
-                        .child(customize)
-                        .child(self.home.customize_rail_anchor.probe()),
-                ),
-            )
+            .when(unhealthy, |d| d.child(health_box))
             .into_any_element()
     }
 }

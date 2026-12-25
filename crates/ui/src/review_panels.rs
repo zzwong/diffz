@@ -339,8 +339,12 @@ impl Workbench {
                     .id(format!("overview-scroll-{}", shown.id()))
                     .flex()
                     .flex_col()
-                    .when(shown != ContextKind::Lenses, |d| d.gap(SPACE_8).p(SPACE_12))
-                    .when(shown == ContextKind::Lenses, |d| d.gap(SPACE_4).p(SPACE_8))
+                    .p(SPACE_12)
+                    .gap(if shown == ContextKind::Lenses {
+                        SPACE_4
+                    } else {
+                        SPACE_8
+                    })
                     .when(docked_lens, |d| d.max_h(relative(0.50)))
                     .when(!docked_lens, |d| d.flex_1())
                     .min_h_0()

@@ -162,6 +162,8 @@ fn a_failed_open_with_no_review_keeps_its_cause_for_the_body_until_the_next_open
             let failure = app.open_failure.as_ref().expect("the failure is kept");
             assert_eq!(failure.message, "Select a login first.");
             assert_eq!(failure.request, request);
+            app.track_status(cx);
+            assert_eq!(app.status_message(), None, "the body already says it");
             app.open_pending(
                 request.clone(),
                 false,

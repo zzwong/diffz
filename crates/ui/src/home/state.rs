@@ -105,6 +105,22 @@ pub fn now_unix_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// A list has no room for a local review's full path or for its revisions twice, so it shows
+/// the folder and the revisions as they were asked for. Other titles are unchanged.
+pub fn short_title(title: &str) -> String {
+    let mut parts: Vec<&str> = title.split(" · ").collect();
+    if !title.starts_with('/') || parts.len() < 2 {
+        return title.to_owned();
+    }
+    if parts.len() > 2 && parts.last().is_some_and(|part| part.contains(" → ")) {
+        parts.pop();
+    }
+    if let Some(folder) = parts[0].rsplit('/').find(|name| !name.is_empty()) {
+        parts[0] = folder;
+    }
+    parts.join(" · ")
+}
+
 pub fn format_relative_age(updated_at: i64, now_unix: i64) -> String {
     if updated_at <= 0 {
         return String::new();

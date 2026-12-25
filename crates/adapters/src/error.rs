@@ -28,9 +28,28 @@ fn read_failure_preserves_existing_sentence_endings() {
     }
 }
 
+/// Rounds up, so a retry at the stated time is never early.
+fn wait(seconds: u64) -> String {
+    if seconds <= 90 {
+        diffz_core::plural::count(seconds as usize, "second", "seconds")
+    } else {
+        diffz_core::plural::count(seconds.div_ceil(60) as usize, "minute", "minutes")
+    }
+}
+
+#[test]
+fn a_long_rate_limit_is_told_in_minutes() {
+    for (seconds, text) in [(1, "1 second"), (90, "90 seconds"), (91, "2 minutes")] {
+        assert_eq!(
+            AdapterError::GithubLimited(seconds).to_string(),
+            format!("GitHub rate limit reached. Try again in {text}.")
+        );
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
-    #[error("GitHub rate limit reached. Try again in {0} seconds.")]
+    #[error("GitHub rate limit reached. Try again in {}.", wait(*.0))]
     GithubLimited(u64),
     #[error("{0}")]
     Message(String),

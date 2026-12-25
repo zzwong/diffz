@@ -1,7 +1,7 @@
 # Counts of one-off text and colour styling per file outside design/, checked by
 # tests/design_debt.rs. A count may only go down; DESIGN_DEBT_UPDATE=1 rewrites the file
 # after debt is removed. Kinds: text_size, text_helper, font_weight, paint_label_size,
-# kit_variant, button_new, opacity_literal.
+# kit_variant, button_new, opacity_literal, rem_spacing.
 #
 # A use that has to stay is listed below with the reason, and the test fails when an
 # exception stops matching anything:

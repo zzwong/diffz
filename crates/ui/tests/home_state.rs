@@ -13,7 +13,7 @@ use diffz_ui::home_state::{
     HomeNav, HomeRow, briefing_visible, build_home_rows, check_status, clamp_selection,
     click_opens_directly, filter_starred, format_relative_age, format_relative_iso, inbox_counts,
     iso_unix_secs, local_repo_count, needs_github_signin, pending_outbox_count, progress_line,
-    reset_home_layout_defaults, row_marks, session_status,
+    reset_home_layout_defaults, row_marks, session_status, short_title,
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -927,4 +927,22 @@ fn reset_home_layout_defaults_restores_toggles_and_launch() {
     // Repository history is user data and must survive the reset.
     assert_eq!(home.saved_repos, expected_saved);
     assert_eq!(home.recent_local_repos, expected_recent);
+}
+
+#[test]
+fn short_titles_drop_the_path_and_repeated_revisions_of_local_reviews_only() {
+    for (title, short) in [
+        (
+            "/work/demo · main…HEAD · 0123456789ab → ba9876543210",
+            "demo · main…HEAD",
+        ),
+        ("/work/demo/ · Staged", "demo · Staged"),
+        (
+            "Rename a → b · owner/repo #7",
+            "Rename a → b · owner/repo #7",
+        ),
+        ("/work/change.patch", "/work/change.patch"),
+    ] {
+        assert_eq!(short_title(title), short);
+    }
 }

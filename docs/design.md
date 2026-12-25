@@ -124,7 +124,11 @@ code font: `diff_label_size` is one point under it and `diff_glyph_size` two.
 
 ## Spacing, shape and size
 
-- Spacing: 2, 4, 6, 8, 12, 16, 20.
+- Spacing: 2, 4, 6, 8, 12, 16, 20. Use the `SPACE_*` tokens. Kit's numbered
+  helpers (`p_3`, `gap_2`) are rems and land between them, so the design debt
+  test counts them.
+- A panel or dialog title starts on the text edge of its body: the body's
+  padding plus `TEXT_EDGE`. `PanelHeader::inset` takes that padding.
 - Radii: 5, 7, 10, 12 and full.
 - Minimum heights: row 28, two-line row 44, control 26, field 28, segment
   22, segment track 28, keycap 18, bar 36. The toggle is 36 by 20. A text
@@ -160,6 +164,13 @@ ring. None of these depends on animation. ListRow checks the title, detail
 and tail inks on the resting fill as well as the hover fill. They stay stable
 when both read. On a mid-tone ground they can switch with the fill, even
 when the row scrolls under a stationary pointer.
+
+A list the main view follows, such as lens results, uses
+`selected_in(selected, &focus)`. Its row is the cursor to assistive technology,
+and looks current until keys move the selection inside that list.
+
+A chip that describes a row is a `badge`, which sits before the tail so counts
+and ages line up down the list. `accessory` is for a control.
 
 Home's inbox follows the same split. The selected row is what the briefing
 shows, so it is current, the tint the sidebar's current row wears. It takes

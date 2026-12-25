@@ -7,8 +7,39 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Titles, headings, fields and lists start on the same edge in every dialog and
+  panel. Text fields no longer indent their text twice.
+- The review header keeps the scope, state and author on one line. **Overview**,
+  **Lenses** and **Artifacts** are labelled in every review and show which panel
+  is open.
+- Choosing a lens result, artifact or revision tints it. The solid accent now
+  only means the keyboard cursor.
+- **Open source** asks for the provider first and keeps **Open Review** beside
+  its hint. Recent reviews show progress, drafts and age, and a local review is
+  named by its folder.
+- Home's sidebar lists `gh`, `glab` and Git only when one needs attention.
+  **Customize** has one button, and hiding Starred is one of its settings.
+
 ### Fixed
 
+- The file tree follows the open file when a lens, comment or search opens it.
+- A tooltip goes away when its button is pressed, so it no longer covers the
+  panel that opens.
+- The toolbar stays in place when a panel opens in a narrow window.
+- Home says that GitHub is rate limited instead of asking you to sign in again,
+  and gives a long wait in minutes.
+- A failed or loading review no longer shows file counts and review actions.
+- The Home briefing follows the filter, and offers **Retry** when it cannot be
+  loaded.
+- Opening **Lenses** keeps Markdown rendered until you choose a lens. The rich
+  diff button then shows as off while the source lines are in view.
+- **Public API** and other lens lists show one value for an added or removed
+  item, without a dash for the missing side.
+- Messages with buttons stay readable in a narrow window. The buttons move below
+  the text.
+- A dialog no longer opens with an unrelated earlier message in it.
 - Pull request descriptions in the Home briefing render as Markdown instead of
   showing raw links and HTML tags.
 - Status messages such as "Keep pulling for the next file" float over the diff

@@ -40,15 +40,16 @@ pub(crate) struct HomeState {
     pub briefing_overlay_open: bool,
     pub briefings: HashMap<(ProviderId, String, u64), RemotePrBriefing>,
     pub briefing_loading: Option<(ProviderId, String, u64)>,
+    /// The briefing whose last read failed, so the pane can say so and offer a retry.
+    pub briefing_failed: Option<(ProviderId, String, u64)>,
+    /// Holds a read back while the filter is still changing.
+    pub briefing_wait: Option<Task<()>>,
     pub briefing_cancel: Cancellation,
     pub customize_open: bool,
     /// Whether Customize opened from the sidebar's button instead of the toolbar's, which
     /// decides what it anchors to and where focus goes when it closes.
-    pub customize_from_rail: bool,
     pub customize_anchor: AnchorSlot,
-    pub customize_rail_anchor: AnchorSlot,
     pub customize_button: FocusHandle,
-    pub customize_rail_button: FocusHandle,
     pub customize_focus: FocusHandle,
     pub omnibox_input: Entity<InputState>,
     pub starred_filter_input: Entity<InputState>,
@@ -79,12 +80,11 @@ impl HomeState {
         let cache = services.home_cached().unwrap_or_default();
         let omnibox_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Paste a PR / MR URL, owner/repo#123, repo path, .patch — or filter")
+                .placeholder("Filter, or paste a review URL, owner/repo#123 or path")
         });
         let starred_filter_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Filter starred…"));
-        let add_repo_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo — Enter to save"));
+        let add_repo_input = cx.new(|cx| InputState::new(window, cx).placeholder("owner/repo"));
         Self {
             nav: HomeNav::Inbox,
             rail_visible: true,
@@ -106,13 +106,12 @@ impl HomeState {
             briefing_overlay_open: false,
             briefings: HashMap::new(),
             briefing_loading: None,
+            briefing_failed: None,
+            briefing_wait: None,
             briefing_cancel: Cancellation::default(),
             customize_open: false,
-            customize_from_rail: false,
             customize_anchor: AnchorSlot::new(),
-            customize_rail_anchor: AnchorSlot::new(),
             customize_button: cx.focus_handle(),
-            customize_rail_button: cx.focus_handle(),
             customize_focus: cx.focus_handle(),
             omnibox_input,
             starred_filter_input,
@@ -488,6 +487,23 @@ impl Workbench {
         }
     }
 
+    /// Follows the first match once typing pauses, so each key does not start a read.
+    pub(crate) fn home_filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.home.selected = 0;
+        self.home.briefing_wait = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.showing_home {
+                    app.maybe_ensure_home_briefing(cx);
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     pub(crate) fn ensure_home_briefing(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -509,6 +525,7 @@ impl Workbench {
         let services = self.services.clone();
         let (provider, slug, number) = key.clone();
         self.home.briefing_loading = Some(key.clone());
+        self.home.briefing_failed = None;
         cx.spawn(async move |this, cx| {
             let job_cancel = cancel.clone();
             let result = cx
@@ -523,8 +540,11 @@ impl Workbench {
                 if app.home.briefing_loading.as_ref() == Some(&key) {
                     app.home.briefing_loading = None;
                 }
-                if let Ok(briefing) = result {
-                    app.home.briefings.insert(key, briefing);
+                match result {
+                    Ok(briefing) => {
+                        app.home.briefings.insert(key, briefing);
+                    }
+                    Err(_) => app.home.briefing_failed = Some(key),
                 }
                 cx.notify();
             });

@@ -1,5 +1,5 @@
 //! The status message. It floats over the workspace, so it never moves the layout.
-use crate::app::Workbench;
+use crate::app::{Panel, Workbench};
 use crate::design::{SPACE_12, floating_status};
 use gpui_kit::{prelude::*, *};
 use std::time::Duration;
@@ -10,6 +10,7 @@ const MESSAGE: Duration = Duration::from_secs(8);
 #[derive(Default)]
 pub(crate) struct StatusToast {
     text: String,
+    panel: Panel,
     visible: bool,
     _hide_task: Option<Task<()>>,
 }
@@ -24,6 +25,16 @@ impl StatusToast {
 impl Workbench {
     /// Statuses are set in many places, so each frame compares the text with the last one.
     pub(crate) fn track_status(&mut self, cx: &mut Context<Self>) {
+        // A message from before a panel opened says nothing about that panel.
+        if self.status_toast.panel != self.panel {
+            self.status_toast.panel = self.panel;
+            if self.panel != Panel::None
+                && self.status == self.status_toast.text
+                && self.loading_request.is_none()
+            {
+                self.status.clear();
+            }
+        }
         if self.footer_status() == self.status_toast.text {
             return;
         }
@@ -37,6 +48,7 @@ impl Workbench {
         };
         self.status_toast = StatusToast {
             visible: !text.is_empty(),
+            panel: self.panel,
             text,
             _hide_task: (!lasting).then(|| {
                 cx.spawn(async move |this, cx| {
@@ -53,6 +65,7 @@ impl Workbench {
     pub(crate) fn status_message(&self) -> Option<&str> {
         let text = self.status_toast.text.as_str();
         let elsewhere = self.scoped()
+            || (!self.showing_home && self.open_failure.is_some())
             || (!self.showing_home && self.progress_feedback())
             || (self.panel == crate::app::Panel::None && self.can_retry_saves());
         (self.status_toast.visible

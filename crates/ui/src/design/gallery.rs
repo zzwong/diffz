@@ -1222,6 +1222,18 @@ impl Gallery {
                 ),
             ),
             specimen(
+                "Badge",
+                Some("A chip that stays whole while the title truncates."),
+                skin,
+                sample_list(
+                    skin,
+                    [lrow("row-badge", "Keep public CI on Linux")
+                        .detail("owner/repo#442")
+                        .badge(chip("row-badge-draft", "Draft", None, skin, on))
+                        .tail("2h")],
+                ),
+            ),
+            specimen(
                 "Matches",
                 None,
                 skin,
@@ -2256,6 +2268,9 @@ impl Gallery {
                         .child(notice("notice-accent", NoticeTone::Accent, "A newer revision is available.", skin)
                             .on(on)
                             .action(button("notice-reload", "Reload", skin).style(ButtonStyle::Accent).on(on)))
+                        .child(div().w(px(300.)).child(notice("notice-narrow", NoticeTone::Accent, "A newer revision is available.", skin)
+                            .on(on)
+                            .action(button("notice-narrow-reload", "Reload Review", skin).style(ButtonStyle::Accent).on(on))))
                         .child(notice("notice-ok", NoticeTone::Ok, "All 14 checks passed.", skin).on(on))
                         .child(notice("notice-warn", NoticeTone::Warning, "3 files are too large to show.", skin)
                             .title("Some files are hidden")

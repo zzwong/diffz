@@ -182,7 +182,7 @@ impl Render for Probe {
         }
         div()
             .size_full()
-            .p_5()
+            .p(crate::design::SPACE_20)
             .bg(Skin::new(true).base)
             .text_color(Skin::new(true).text)
             .child(self.report.clone())

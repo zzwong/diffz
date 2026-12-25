@@ -8,8 +8,8 @@ use crate::{
     app::Workbench,
     commands::Command,
     design::{
-        ButtonStyle, Role as Ty, SPACE_2, SPACE_4, SPACE_8, TypeStyle, arrow, button, chip, field,
-        icon_button, list_row,
+        ButtonStyle, RADIUS_MD, RADIUS_SM, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
+        TypeStyle, arrow, button, chip, field, icon_button, list_row,
     },
     review_panels::ContextKind,
     theme::{Ground, Ink, Skin},
@@ -216,7 +216,7 @@ fn signature_row(
                 .when(changed, |d| {
                     d.bg(changed_fill)
                         .text_color(changed_ink)
-                        .rounded_md()
+                        .rounded(RADIUS_MD)
                         .px(SPACE_2)
                 })
                 .child(text)
@@ -1200,7 +1200,12 @@ impl Workbench {
     pub(crate) fn lens_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.selected_id()?.clone();
         let skin = self.skin();
-        let mut bar = div().h_flex().gap_2().px_3().py_1().bg(skin.surface);
+        let mut bar = div()
+            .h_flex()
+            .gap(SPACE_8)
+            .px(SPACE_12)
+            .py(SPACE_4)
+            .bg(skin.surface);
         let mut visible = false;
         if let Some((h, k)) = self
             .lenses
@@ -1359,9 +1364,9 @@ impl Workbench {
             .unwrap_or(if settings {
                 ("Manage Lenses", "Changes apply across reviews.")
             } else {
-                ("Review overview", "Choose a change to see its source.")
+                ("Findings", "")
             });
-        let mut head = div().h_flex().gap_2().flex_wrap();
+        let mut head = div().h_flex().gap(SPACE_8).flex_wrap();
         if compact {
             head = head
                 .child(self.context_selector(ContextKind::Lenses, cx))
@@ -1382,7 +1387,7 @@ impl Workbench {
             .min_h_0()
             .flex_1()
             .overflow_y_scroll()
-            .gap_1()
+            .gap(SPACE_4)
             .track_scroll(&self.lenses.content_scroll)
             .track_focus(&content_focus)
             .on_key_down(cx.listener(move |a, event: &KeyDownEvent, w, c| {
@@ -1451,7 +1456,7 @@ impl Workbench {
                 c.stop_propagation();
                 c.notify();
             }));
-        let mut footer = div().h_flex().gap_2().flex_wrap();
+        let mut footer = div().h_flex().gap(SPACE_8).flex_wrap();
         if key.is_empty() || settings {
             let present = |k: &str| {
                 self.lens_reports.iter().any(|r| r.spec.id == k)
@@ -1507,16 +1512,19 @@ impl Workbench {
                         .child(message),
                 );
             }
-            head = head.child(
-                button(
-                    "lens-settings",
-                    if settings { "Done" } else { "Manage Lenses" },
-                    skin,
-                )
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    a.navigate_lens(if settings { "" } else { "settings" }, cx)
-                })),
-            );
+            // Beside the diff, the list above already leads to both pages.
+            if compact {
+                head = head.child(
+                    button(
+                        "lens-settings",
+                        if settings { "Done" } else { "Manage Lenses" },
+                        skin,
+                    )
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.navigate_lens(if settings { "" } else { "settings" }, cx)
+                    })),
+                );
+            }
         } else {
             if matches!(key, "dependencies" | "workflow" | "schema") {
                 for (name, table) in [("Map", false), ("Table", true)] {
@@ -1603,7 +1611,7 @@ impl Workbench {
                         .test_support()
                         .h_flex()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACE_4)
                         .flex_wrap();
                     for (index, (comparison_index, path)) in lockfiles.into_iter().enumerate() {
                         let failed = self
@@ -1654,7 +1662,7 @@ impl Workbench {
                         .test_support()
                         .h_flex()
                         .items_center()
-                        .gap_1()
+                        .gap(SPACE_4)
                         .flex_wrap();
                     for (index, (comparison_index, path)) in files.into_iter().enumerate() {
                         let is_workflow = switcher_key == "workflow";
@@ -1716,14 +1724,14 @@ impl Workbench {
                     Vec::new()
                 };
                 if !warnings.is_empty() {
-                    let mut banner = div().id(warning_id).test_support().v_flex().gap_1();
+                    let mut banner = div().id(warning_id).test_support().v_flex().gap(SPACE_4);
                     for (index, warning) in warnings.into_iter().enumerate() {
                         banner = banner.child(
                             div()
                                 .id((warning_prefix, index))
                                 .test_support()
                                 .aria_label(warning.clone())
-                                .rounded_md()
+                                .rounded(RADIUS_MD)
                                 .border_1()
                                 .border_color(skin.warning)
                                 .px(SPACE_4)
@@ -1798,10 +1806,10 @@ impl Workbench {
                                 .flex_1()
                                 .min_w_0()
                                 .bg(fill)
-                                .p_2()
-                                .rounded_md()
+                                .p(SPACE_8)
+                                .rounded(RADIUS_MD)
                                 .v_flex()
-                                .gap_1()
+                                .gap(SPACE_4)
                                 .child(
                                     div()
                                         .ty(Ty::Caption)
@@ -1824,11 +1832,7 @@ impl Workbench {
                                             } else {
                                                 skin.accent
                                             };
-                                            div()
-                                                .flex_1()
-                                                .h(SPACE_4)
-                                                .rounded(crate::design::RADIUS_SM)
-                                                .bg(color)
+                                            div().flex_1().h(SPACE_4).rounded(RADIUS_SM).bg(color)
                                         },
                                     )))
                                 })
@@ -1838,7 +1842,7 @@ impl Workbench {
                             .id("permission-detail")
                             .test_support()
                             .v_flex()
-                            .gap_2()
+                            .gap(SPACE_8)
                             .child(
                                 div()
                                     .id("permission-heading")
@@ -1851,7 +1855,7 @@ impl Workbench {
                         let after = fact.after.as_deref();
                         match fact.kind {
                             diffz_core::lens::permissions::AccessKind::Changed => {
-                                let mut pair = div().h_flex().items_center().gap_2();
+                                let mut pair = div().h_flex().items_center().gap(SPACE_8);
                                 if let Some(before) = before {
                                     pair = pair.child(card(
                                         "permission-before",
@@ -1924,67 +1928,55 @@ impl Workbench {
                     } else {
                         format!("{label} · {reason}")
                     };
-                    let before = old_sig.as_deref().unwrap_or("—");
-                    let after = new_sig.as_deref().unwrap_or("—");
-                    let (old_segments, new_segments): (SignatureSegments, SignatureSegments) = {
-                        #[cfg(feature = "syntax")]
-                        {
-                            match (old_sig.as_deref(), new_sig.as_deref()) {
-                                (Some(old), Some(new)) => {
-                                    diffz_core::lens::api::signature_tokens_diff(old, new)
-                                }
-                                (Some(old), None) => (
-                                    vec![(old.to_string(), true)],
-                                    vec![("—".to_string(), false)],
-                                ),
-                                (None, Some(new)) => (
-                                    vec![("—".to_string(), false)],
-                                    vec![(new.to_string(), true)],
-                                ),
-                                (None, None) => (
-                                    vec![("—".to_string(), false)],
-                                    vec![("—".to_string(), false)],
-                                ),
+                    let (old_segments, new_segments): (SignatureSegments, SignatureSegments) =
+                        match (old_sig.as_deref(), new_sig.as_deref()) {
+                            #[cfg(feature = "syntax")]
+                            (Some(old), Some(new)) => {
+                                diffz_core::lens::api::signature_tokens_diff(old, new)
                             }
-                        }
-                        #[cfg(not(feature = "syntax"))]
-                        {
-                            (
-                                vec![(before.to_string(), false)],
-                                vec![(after.to_string(), false)],
-                            )
-                        }
-                    };
-                    content = content
-                        .child(div().ty(Ty::Caption).child(message))
-                        .child(
+                            (old, new) => {
+                                let whole = |sig: Option<&str>| {
+                                    sig.map(|sig| (sig.to_string(), cfg!(feature = "syntax")))
+                                        .into_iter()
+                                        .collect()
+                                };
+                                (whole(old), whole(new))
+                            }
+                        };
+                    content = content.child(div().ty(Ty::Caption).child(message));
+                    // An added or removed function has one signature.
+                    for (id, side, signature, segments, fill) in [
+                        (
+                            "api-old-signature",
+                            "Old",
+                            old_sig,
+                            old_segments,
+                            skin.removed,
+                        ),
+                        (
+                            "api-new-signature",
+                            "New",
+                            new_sig,
+                            new_segments,
+                            skin.added,
+                        ),
+                    ] {
+                        let Some(signature) = signature else { continue };
+                        content = content.child(
                             div()
-                                .rounded_md()
+                                .rounded(RADIUS_MD)
                                 .border_1()
                                 .border_color(skin.border)
-                                .p_2()
+                                .p(SPACE_8)
                                 .child(signature_row(
-                                    "api-old-signature",
-                                    format!("Old signature: {before}"),
-                                    old_segments,
-                                    skin.removed,
-                                    skin,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(skin.border)
-                                .p_2()
-                                .child(signature_row(
-                                    "api-new-signature",
-                                    format!("New signature: {after}"),
-                                    new_segments,
-                                    skin.added,
+                                    id,
+                                    format!("{side} signature: {signature}"),
+                                    segments,
+                                    fill,
                                     skin,
                                 )),
                         );
+                    }
                     api_detail = true;
                 }
                 if key == "moves"
@@ -2087,6 +2079,7 @@ impl Workbench {
                         state.reset(rows.len())
                     }
                     let app = cx.entity().downgrade();
+                    let focus = content_focus.clone();
                     content = content.child(
                         list(state.clone(), move |i, _, _| {
                             let app = app.clone();
@@ -2095,18 +2088,20 @@ impl Workbench {
                             };
                             let mut el = list_row(("lens-result", i), row.title.clone(), skin)
                                 .detail(row.detail.clone())
-                                .current(i == selected)
-                                .cursor(i == selected);
+                                .selected_in(i == selected, &focus);
                             if row.path {
                                 el = el.path();
                             }
                             if let Some(tooltip) = row.tooltip.clone() {
                                 el = el.tooltip(tooltip);
                             }
-                            el.on_click(move |_, _, cx| {
-                                let _ = app.update(cx, |a, cx| a.select_result(i, false, None, cx));
-                            })
-                            .into_any_element()
+                            div()
+                                .w_full()
+                                .child(el.on_click(move |_, _, cx| {
+                                    let _ =
+                                        app.update(cx, |a, cx| a.select_result(i, false, None, cx));
+                                }))
+                                .into_any_element()
                         })
                         .flex_1()
                         .min_h(px(125.)),
@@ -2115,7 +2110,7 @@ impl Workbench {
                     let mut list_body = div()
                         .id("lens-small-results")
                         .v_flex()
-                        .gap_1()
+                        .gap(SPACE_4)
                         .flex_1()
                         .min_h(px(125.))
                         .overflow_y_scroll()
@@ -2123,8 +2118,7 @@ impl Workbench {
                     for (i, row) in rows.into_iter().enumerate() {
                         let mut el = list_row(("lens-result", i), row.title, skin)
                             .detail(row.detail)
-                            .current(selected == i)
-                            .cursor(selected == i);
+                            .selected_in(selected == i, &content_focus);
                         if row.path {
                             el = el.path();
                         }
@@ -2151,14 +2145,16 @@ impl Workbench {
             .when(!compact && !self.wide_lens(), |d| {
                 d.flex_1().min_h_0().border_t_1()
             })
-            .p_3()
-            .gap_2()
+            .p(SPACE_12)
+            .gap(SPACE_8)
             .bg(skin.surface)
             .text_color(skin.text)
             .border_color(skin.border)
             .child(head)
             .child(content)
-            .child(div().ty(Ty::Caption).text_color(skin.muted).child(limits))
+            .when(!limits.is_empty(), |d| {
+                d.child(div().ty(Ty::Caption).text_color(skin.muted).child(limits))
+            })
             .child(footer)
             .into_any_element()
     }

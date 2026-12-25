@@ -1,7 +1,7 @@
 //! The pinned and transient file trees share one review header. File actions
 //! belong to the reader and stay in the window bar when the tree goes away.
 use super::*;
-use crate::design::{RADIUS_LG, SPACE_2, SPACE_6, with_pointer_tooltip};
+use crate::design::{RADIUS_LG, SPACE_2, SPACE_6, TEXT_EDGE, with_pointer_tooltip};
 use crate::review_panels::ContextKind;
 use diffz_core::review_details::ReviewDecision;
 
@@ -62,6 +62,8 @@ impl Workbench {
         // selector and the command palette at the other end of the toolbar.
         let actions = div()
             .h_flex()
+            .h(BAR_HEIGHT)
+            .self_start()
             .gap(SPACE_6)
             .px(SPACE_8)
             .flex_shrink_0()
@@ -144,7 +146,7 @@ impl Workbench {
                         .when(pinned, |d| d.child(actions))
                         .when(!pinned, |d| d.pl(SPACE_8))
                         .pr(SPACE_8)
-                        .when(framed, |d| d.pt(SPACE_8))
+                        .pt(SPACE_8)
                         .child(toolbar)
                         .when(self.review_dock(window).is_some(), |d| {
                             d.child(self.review_backdrop(cx))
@@ -297,7 +299,7 @@ impl Workbench {
             .review_focus
             .clone()
             .filter(|_| window.viewport_size().height >= px(560.));
-        let mut header = div()
+        let header = div()
             .v_flex()
             .flex_shrink_0()
             .gap(SPACE_6)
@@ -376,37 +378,34 @@ impl Workbench {
                         a.choose_kind(ContextKind::Description, w, c);
                     })),
             );
-        if state.is_some() || decision.is_some() {
-            header = header.child(
-                div()
-                    .h_flex()
-                    .flex_wrap()
-                    .px(SPACE_8)
-                    .gap(SPACE_4)
-                    .when_some(state, |d, (label, tone)| {
-                        d.child(chip("state-chip", label, tone, skin, ground).test_support())
-                    })
-                    .when_some(decision, |d, decision| {
-                        let tone = match decision {
-                            ReviewDecision::Approved => Tone::Ok,
-                            ReviewDecision::ChangesRequested => Tone::Danger,
-                        };
-                        d.child(
-                            chip("decision-chip", decision.label(), Some(tone), skin, ground)
-                                .test_support(),
-                        )
-                    }),
-            );
-        }
+        let chips = state
+            .map(|(label, tone)| {
+                chip("state-chip", label, tone, skin, ground)
+                    .flex_shrink_0()
+                    .test_support()
+                    .into_any_element()
+            })
+            .into_iter()
+            .chain(decision.map(|decision| {
+                let tone = match decision {
+                    ReviewDecision::Approved => Tone::Ok,
+                    ReviewDecision::ChangesRequested => Tone::Danger,
+                };
+                chip("decision-chip", decision.label(), Some(tone), skin, ground)
+                    .flex_shrink_0()
+                    .test_support()
+                    .into_any_element()
+            }))
+            .collect::<Vec<_>>();
         header
-            .when(scope || author.is_some(), |d| {
+            .when(scope || author.is_some() || !chips.is_empty(), |d| {
                 d.child(
                     div()
                         .id(("review-heading", tip_context))
                         .h_flex()
-                        .px(SPACE_4)
-                        .gap(SPACE_8)
-                        .justify_between()
+                        .flex_wrap()
+                        .px(if scope { SPACE_8 - TEXT_EDGE } else { SPACE_8 })
+                        .gap(SPACE_4)
                         .when(scope, |d| {
                             d.child(
                                 bar_button(
@@ -419,6 +418,7 @@ impl Workbench {
                                     skin,
                                     ground,
                                 )
+                                .quiet_at_text_edge()
                                 .a11y_label("Review scope: Everything")
                                 .when(self.panel == Panel::None, |b| {
                                     b.tooltip(tip("Review scope: Everything", Command::Scope))
@@ -426,7 +426,9 @@ impl Workbench {
                                 .focus_handle(&self.scope_focus)
                                 .on_click(cx.listener(|a, _, w, c| a.scope_from_title(w, c))),
                             )
+                            .child(div().flex_1())
                         })
+                        .children(chips)
                         .when_some(author, |d, author| {
                             let label = format!("by {author}");
                             d.child(
@@ -569,15 +571,15 @@ impl Workbench {
             }))
     }
 
-    pub(super) fn review_links(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn review_links(&self, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin().reader_rail();
-        let compact = window.viewport_size().height < px(620.)
-            || self.active.as_ref().is_some_and(|a| a.progress.1 > 10);
+        let labelled = self.files_width >= 240.;
+        let shown = self.inspector_visible.then(|| self.shown_kind());
         let mut links = div()
             .flex()
-            .when(!compact, |d| d.flex_col().items_start())
             .gap(SPACE_4)
-            .pb(SPACE_8);
+            .pb(SPACE_8)
+            .when(labelled, |d| d.ml(TEXT_EDGE - SPACE_8));
         for (id, icon, label, command) in [
             (
                 "notes",
@@ -596,14 +598,19 @@ impl Workbench {
             if command == Command::ShowArtifacts && !self.is_github_pr_review() {
                 continue;
             }
-            links = links.child(if compact {
-                self.tool(id, icon, label, command, cx)
-            } else {
+            let open = shown.is_some_and(|kind| match kind {
+                ContextKind::Lenses => command == Command::ShowLenses,
+                ContextKind::Artifacts => command == Command::ShowArtifacts,
+                _ => command == Command::Inspector,
+            });
+            let link = if labelled {
                 bar_button(id, label, skin, Ground::Surface)
-                    .icon(icon)
                     .tooltip(tip(label, command))
                     .on_click(cx.listener(move |a, _, w, c| a.command(command, w, c)))
-            });
+            } else {
+                self.tool(id, icon, label, command, cx)
+            };
+            links = links.child(link.selected(open));
         }
         div()
             .v_flex()

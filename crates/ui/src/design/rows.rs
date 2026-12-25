@@ -146,8 +146,11 @@ pub struct ListRow {
     opens: bool,
     cursor: bool,
     current: bool,
+    list: Option<FocusHandle>,
+    resting: bool,
     checked: bool,
     arrow_driven: bool,
+    badges: Vec<AnyElement>,
     accessory: Option<AnyElement>,
     disabled: Option<SharedString>,
     tooltip: Option<SharedString>,
@@ -177,8 +180,11 @@ pub fn list_row(id: impl Into<ElementId>, title: impl Into<SharedString>, skin: 
         opens: false,
         cursor: false,
         current: false,
+        list: None,
+        resting: false,
         checked: false,
         arrow_driven: false,
+        badges: Vec::new(),
         accessory: None,
         disabled: None,
         tooltip: None,
@@ -293,6 +299,15 @@ impl ListRow {
         self
     }
 
+    /// The selected row of a list whose selection the main view follows. It is current, and
+    /// takes the cursor look only while keys move the selection inside `list`.
+    pub fn selected_in(mut self, selected: bool, list: &FocusHandle) -> Self {
+        self.cursor = selected;
+        self.current = selected;
+        self.list = Some(list.clone());
+        self
+    }
+
     /// What the main view shows: the accent tint, in Semibold.
     pub fn current(mut self, current: bool) -> Self {
         self.current = current;
@@ -310,6 +325,12 @@ impl ListRow {
     /// cursor, so Tab passes over it. A click still picks it.
     pub fn arrow_driven(mut self) -> Self {
         self.arrow_driven = true;
+        self
+    }
+
+    /// A chip before the tail, so tails still line up down the list.
+    pub fn badge(mut self, el: impl IntoElement) -> Self {
+        self.badges.push(el.into_any_element());
         self
     }
 
@@ -346,7 +367,7 @@ impl ListRow {
 
     pub(crate) fn colors(&self) -> RowColors {
         row_colors(
-            self.cursor,
+            self.cursor && !self.resting,
             self.current,
             self.disabled.is_none(),
             self.title_role,
@@ -424,7 +445,7 @@ impl ListRow {
                     keycap_drawn(
                         key.clone(),
                         colors.detail,
-                        if self.cursor {
+                        if self.cursor && !self.resting {
                             colors.title
                         } else {
                             skin.border
@@ -544,6 +565,11 @@ impl ListRow {
                         )
                     }),
             )
+            .children(
+                std::mem::take(&mut self.badges)
+                    .into_iter()
+                    .map(|badge| div().flex_shrink_0().child(badge)),
+            )
             .when_some(self.tail.clone(), |d, tail| {
                 d.child(
                     div()
@@ -596,6 +622,9 @@ impl RenderOnce for ListRow {
             };
             self.cursor |= handle.is_focused(window);
             self.focus = Some(handle);
+        }
+        if let Some(list) = self.list.take() {
+            self.resting = !(window.last_input_was_keyboard() && list.contains_focused(window, cx));
         }
         let mut colors = self.colors();
         let mut labels = self.resting_labels(colors);
@@ -997,6 +1026,39 @@ mod tests {
             assert_eq!(row.title.as_str(), full);
             assert_eq!(row.tooltip.as_deref(), Some(full.as_str()));
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_followed_selection_is_solid_only_while_keys_move_it(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+
+        struct Sample(FocusHandle);
+        impl Render for Sample {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let skin = Skin::new(true);
+                div().size_full().track_focus(&self.0).child(
+                    div().underline().child(
+                        list_row("row", "Result", skin)
+                            .selected_in(true, &self.0)
+                            .on_click(|_, _, _| {}),
+                    ),
+                )
+            }
+        }
+        let skin = Skin::new(true);
+        let (view, visual) = cx.add_window_view(|_, cx| Sample(cx.focus_handle()));
+        let solid = |w: &mut Window, c: &mut App| {
+            w.render_frame(c);
+            assert_eq!(w.find("row").selected(), Some(true));
+            w.painted_quads()
+                .iter()
+                .any(|q| q.background.as_solid() == Some(skin.accent))
+        };
+        visual.simulate_click(point(px(20.), px(10.)), Default::default());
+        assert!(!visual.update(solid));
+        visual.update(|w, c| view.read(c).0.clone().focus(w, c));
+        visual.simulate_keystrokes("down");
+        assert!(visual.update(solid));
     }
 
     #[gpui_kit::test]
