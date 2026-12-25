@@ -540,7 +540,7 @@ impl Workbench {
             if !mods.modified() {
                 if self.home_customize_has_focus(window, cx) {
                     if key == "," {
-                        self.toggle_home_customize(false, window, cx);
+                        self.toggle_home_customize(window, cx);
                         cx.stop_propagation();
                     }
                     return;
@@ -599,7 +599,7 @@ impl Workbench {
                         return;
                     }
                     "," => {
-                        self.toggle_home_customize(false, window, cx);
+                        self.toggle_home_customize(window, cx);
                         cx.stop_propagation();
                         return;
                     }

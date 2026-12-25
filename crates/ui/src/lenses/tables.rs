@@ -21,7 +21,7 @@ impl Workbench {
             .id("lens-table")
             .test_support()
             .v_flex()
-            .gap_1()
+            .gap(SPACE_4)
             .flex_shrink_0();
         let cell = |label: String| div().flex_1().min_w_0().truncate().child(label);
         if self.lenses.page == "provenance" {
@@ -57,7 +57,7 @@ impl Workbench {
                 .id("provenance-matrix-body")
                 .test_support()
                 .v_flex()
-                .gap_1()
+                .gap(SPACE_4)
                 .max_h(px(220.))
                 .overflow_y_scroll()
                 .track_scroll(&self.lenses.matrix_scroll);
@@ -74,7 +74,7 @@ impl Workbench {
                     .id(("matrix-row", i))
                     .aria_selected(selected)
                     .h_flex()
-                    .rounded_md()
+                    .rounded(RADIUS_MD)
                     .text_color(colors.title)
                     .map(|d| colors.apply_weight(d))
                     .when_some(colors.fill, |d, fill| d.bg(fill))
@@ -100,7 +100,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded_md()
+                        .rounded(RADIUS_MD)
                         .border_1()
                         .border_color(if active { skin.accent } else { skin.surface })
                         .when(active, |d| d.bg(skin.tint(Tone::Accent, Ground::Surface)));
@@ -265,7 +265,7 @@ impl Workbench {
                     .h(px(38.))
                     .gap(px(4.))
                     .px(px(4.))
-                    .rounded_md()
+                    .rounded(RADIUS_MD)
                     .cursor_pointer()
                     .text_color(colors.title)
                     .map(|d| colors.apply_weight(d))

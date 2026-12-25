@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "text_size",
     "text_helper",
     "font_weight",
@@ -19,6 +19,7 @@ const KINDS: [&str; 7] = [
     "kit_variant",
     "button_new",
     "opacity_literal",
+    "rem_spacing",
 ];
 
 const PROSE_FILE: &str = "rich_view.rs";
@@ -244,6 +245,15 @@ fn count_patterns(source: &str) -> BTreeMap<String, u32> {
             })
             .count(),
     );
+    // Kit's numbered helpers are rems, so they land between the pixel tokens in `design`.
+    for side in [
+        "p", "px", "py", "pt", "pb", "pl", "pr", "m", "mx", "my", "mt", "mb", "ml", "mr", "gap",
+        "gap_x", "gap_y",
+    ] {
+        for step in ["0p5", "1", "1p5", "2", "3", "4", "5", "6", "8"] {
+            add("rem_spacing", calls(&text, &format!("{side}_{step}")).len());
+        }
+    }
     let sized_by_code_font = |arg: &str| arg == "self.font_size" || is_design_call(arg);
     add(
         "paint_label_size",
@@ -429,7 +439,7 @@ fn verify(actual: &Counts, baseline: &Counts, exceptions: &[Exception]) -> Vec<S
     errors
 }
 
-const HEADER: &str = "# Counts of one-off text and colour styling per file outside design/, checked by\n# tests/design_debt.rs. A count may only go down; DESIGN_DEBT_UPDATE=1 rewrites the file\n# after debt is removed. Kinds: text_size, text_helper, font_weight, paint_label_size,\n# kit_variant, button_new, opacity_literal.\n#\n# A use that has to stay is listed below with the reason, and the test fails when an\n# exception stops matching anything:\n#\n# [[exception]]\n# file = \"viewport/paint.rs\"\n# kind = \"text_size\"\n# count = 1\n# reason = \"...\"\n";
+const HEADER: &str = "# Counts of one-off text and colour styling per file outside design/, checked by\n# tests/design_debt.rs. A count may only go down; DESIGN_DEBT_UPDATE=1 rewrites the file\n# after debt is removed. Kinds: text_size, text_helper, font_weight, paint_label_size,\n# kit_variant, button_new, opacity_literal, rem_spacing.\n#\n# A use that has to stay is listed below with the reason, and the test fails when an\n# exception stops matching anything:\n#\n# [[exception]]\n# file = \"viewport/paint.rs\"\n# kind = \"text_size\"\n# count = 1\n# reason = \"...\"\n";
 
 fn render(remaining: &Counts, exceptions: &[Exception]) -> String {
     let mut out = String::from(HEADER);
@@ -528,6 +538,11 @@ mod scanner {
         );
         assert_eq!(counted("Button::new(\"a\")", "button_new"), 1);
         assert_eq!(counted("IconButton::new(\"a\")", "button_new"), 0);
+    }
+
+    #[test]
+    fn numbered_spacing_helpers_are_counted() {
+        assert_eq!(counted("div().p_3().gap_1().px(SPACE_8)", "rem_spacing"), 2);
     }
 
     #[test]

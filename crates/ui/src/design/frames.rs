@@ -378,6 +378,7 @@ pub struct PanelHeader {
     actions: Vec<AnyElement>,
     on_close: Option<DismissHandler>,
     close_tip: Option<SharedString>,
+    inset: Pixels,
     skin: Skin,
     ground: Ground,
 }
@@ -394,12 +395,19 @@ pub fn panel_header(
         actions: Vec::new(),
         on_close: None,
         close_tip: None,
+        inset: SPACE_12,
         skin,
         ground: Ground::Surface,
     }
 }
 
 impl PanelHeader {
+    /// The padding of the body below, so the title starts on the same text edge.
+    pub fn inset(mut self, inset: Pixels) -> Self {
+        self.inset = inset;
+        self
+    }
+
     pub fn on(mut self, ground: Ground) -> Self {
         self.ground = ground;
         self
@@ -446,7 +454,7 @@ impl PanelHeader {
             .id(self.id.clone())
             .h(BAR_HEIGHT)
             .flex_shrink_0()
-            .pl(SPACE_12)
+            .pl(self.inset + TEXT_EDGE)
             .pr(SPACE_6)
             .flex()
             .items_center()
@@ -1081,7 +1089,8 @@ impl RenderOnce for Overlay {
             .children(children);
         if self.header && (modal || floating) {
             let mut header = super::panel_header("overlay-header", self.title.clone(), self.skin)
-                .on(Ground::Raised);
+                .on(Ground::Raised)
+                .inset(if modal { SPACE_16 } else { SPACE_12 });
             if let Some(heading) = heading {
                 header = header.selector(heading);
             }
@@ -1352,6 +1361,9 @@ impl NoticeTone {
     }
 }
 
+/// A notice whose text would get less than this puts its action on the next line.
+const NOTICE_TEXT_MIN: Pixels = px(200.);
+
 /// A sentence the reader should see, with an optional title and action. Warnings and
 /// failures are announced as alerts.
 #[derive(IntoElement)]
@@ -1454,6 +1466,11 @@ impl RenderOnce for Notice {
             None => skin.ink(Ink::Muted, fill),
         };
         let action = self.action.take();
+        let text_min = if action.is_some() {
+            NOTICE_TEXT_MIN
+        } else {
+            px(0.)
+        };
         let notice = self
             .frame()
             .child(
@@ -1469,25 +1486,34 @@ impl RenderOnce for Notice {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .when_some(self.title.clone(), |d, title| {
-                        d.child(
-                            div()
-                                .ty(Ty::Heading)
-                                .text_color(skin.ink(Ink::Text, fill))
-                                .child(title),
-                        )
-                    })
+                    .flex_wrap()
+                    .items_start()
+                    .gap(SPACE_8)
                     .child(
                         div()
-                            .ty(Ty::Body)
-                            .text_color(skin.ink(Ink::Text, fill))
-                            .child(self.text.clone()),
-                    ),
-            )
-            .when_some(action, |d, action| {
-                d.child(div().flex_shrink_0().child(action))
-            });
+                            .flex_1()
+                            .min_w(text_min)
+                            .flex()
+                            .flex_col()
+                            .when_some(self.title.clone(), |d, title| {
+                                d.child(
+                                    div()
+                                        .ty(Ty::Heading)
+                                        .text_color(skin.ink(Ink::Text, fill))
+                                        .child(title),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .ty(Ty::Body)
+                                    .text_color(skin.ink(Ink::Text, fill))
+                                    .child(self.text.clone()),
+                            ),
+                    )
+                    .when_some(action, |d, action| {
+                        d.child(div().flex_shrink_0().child(action))
+                    }),
+            );
         if self.test_support {
             notice.test_support().into_any_element()
         } else {
@@ -1662,6 +1688,34 @@ mod tests {
         }
         let ring = focus_ring(skin, on);
         assert!(to_rgb(ring[0].color).contrast_ratio(to_rgb(ring[1].color)) >= 3.0);
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_notice_puts_its_action_below_the_text(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt;
+
+        struct Sample(Pixels);
+        impl Render for Sample {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let skin = Skin::new(true);
+                div().w(self.0).child(
+                    notice("notice", NoticeTone::Danger, "Try again later.", skin)
+                        .title("Could not open this source")
+                        .action(div().id("action").test_support().w(px(200.)).h(px(26.)))
+                        .test_support(),
+                )
+            }
+        }
+        for (width, below) in [(px(560.), false), (px(300.), true)] {
+            let (_, visual) = cx.add_window_view(|_, _| Sample(width));
+            visual.update(|w, cx| {
+                w.render_frame(cx);
+                let notice = w.find("notice").bounds();
+                let action = w.find("action").bounds();
+                assert_eq!(action.top() >= notice.top() + px(40.), below, "{width:?}");
+                assert!(notice.size.height < px(120.), "{notice:?}");
+            });
+        }
     }
 
     #[gpui_kit::test]

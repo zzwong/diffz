@@ -65,8 +65,15 @@ fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
             None => snapshot.remote.is_none() && legacy_git_range(&snapshot.origin, from, to),
         }
     {
+        let prefix = &left[..left.len() - from.len()];
         return ReviewTitle::Range {
-            prefix: &left[..left.len() - from.len()],
+            // The folder names the repository; the tooltip has the full path.
+            prefix: snapshot
+                .local
+                .as_ref()
+                .and_then(|repo| repo.root.parent()?.to_str())
+                .and_then(|parent| prefix.strip_prefix(parent))
+                .map_or(prefix, |name| name.trim_start_matches('/')),
             from,
             to,
         };
@@ -259,7 +266,10 @@ impl Workbench {
                             })
                     } else {
                         let narrow = window.viewport_size().width < px(720.);
-                        let last_title = self.active.as_ref().map(|a| a.snapshot.title.clone());
+                        let last_title = self
+                            .active
+                            .as_ref()
+                            .map(|a| crate::home_state::short_title(&a.snapshot.title));
                         div()
                             .absolute()
                             .top_0()
@@ -392,6 +402,19 @@ impl Workbench {
         if display.is_some() && self.displayed_viewport().is_none() {
             return (div().into_any_element(), px(0.));
         }
+        if display.is_none() && self.active.is_none() {
+            let toggle = (!self.files_visible).then(|| self.files_toggle(cx));
+            return (
+                div()
+                    .debug_selector(|| "toolbar".into())
+                    .h_flex()
+                    .flex_1()
+                    .px(SPACE_8)
+                    .children(toggle)
+                    .into_any_element(),
+                BAR_HEIGHT,
+            );
+        }
         let skin = self.skin();
         let bar = if display.is_none() {
             Ground::Surface
@@ -419,7 +442,9 @@ impl Workbench {
         let prose = display.is_none()
             && self.viewport.is_some()
             && diffz_core::presentation::default_wrap(&path);
-        let rich = self.settings.rich;
+        // A lens or a report can need the source view while the setting stays on.
+        let source_only = prose && self.settings.rich && !self.rich_active();
+        let rich = self.settings.rich && !source_only;
         let rich_inline = self.settings.rich_inline;
         let reviewed = self
             .active
@@ -644,6 +669,10 @@ impl Workbench {
                         },
                         Command::Rich,
                     ))
+                    .when(source_only, |b| {
+                        b.disabled("Source stays on while its lines are linked")
+                            .reason_in_tooltip()
+                    })
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Rich, w, c))),
                 )
                 .when(rich, |b| {

@@ -17,35 +17,22 @@ const LAUNCH_CHOICES: [(&str, LaunchBehavior); 3] = [
 ];
 
 impl Workbench {
-    /// Opens Customize under the button the click came from, or closes it and gives focus
-    /// back to that button. A key opens it under the toolbar button.
-    pub(crate) fn toggle_home_customize(
-        &mut self,
-        from_rail: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Opens Customize under its button, or closes it and gives focus back to the button.
+    pub(crate) fn toggle_home_customize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.home.customize_open {
             self.close_home_customize(window, cx);
         } else {
-            // A hidden rail has no button to open beside.
-            self.home.customize_from_rail = from_rail && self.home.rail_visible;
             self.home.customize_open = true;
             self.home.customize_focus.focus(window, cx);
         }
         cx.notify();
     }
 
-    /// Closes Customize and gives focus back to the button it opened from, so the next Tab
+    /// Closes Customize and gives focus back to its button, so the next Tab
     /// continues from there.
     pub(crate) fn close_home_customize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.home.customize_open = false;
-        let back = if self.home.customize_from_rail {
-            &self.home.customize_rail_button
-        } else {
-            &self.home.customize_button
-        };
-        back.focus(window, cx);
+        self.home.customize_button.focus(window, cx);
         cx.notify();
     }
 
@@ -63,14 +50,7 @@ impl Workbench {
         let skin = self.skin();
         let on = Ground::Raised;
         let h = &self.settings.home;
-        let (anchor, back) = if self.home.customize_from_rail {
-            (
-                &self.home.customize_rail_anchor,
-                &self.home.customize_rail_button,
-            )
-        } else {
-            (&self.home.customize_anchor, &self.home.customize_button)
-        };
+        let (anchor, back) = (&self.home.customize_anchor, &self.home.customize_button);
 
         let setting = |id: &'static str,
                        label: &'static str,
@@ -99,7 +79,7 @@ impl Workbench {
         };
 
         let launch_note = match h.launch {
-            LaunchBehavior::AlwaysHome => "Launching with no arguments always opens Home.",
+            LaunchBehavior::AlwaysHome => "Home opens first, with your saved reviews in Continue.",
             LaunchBehavior::HomeAfter24h => {
                 "Resume the last review if it was opened in the past 24 hours; otherwise Home."
             }

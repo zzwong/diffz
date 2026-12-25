@@ -57,8 +57,9 @@ pub struct Handoff {
     pub accepted_at: Instant,
     pub reply: Box<dyn FnOnce(Result<(), String>) + Send>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Panel {
+    #[default]
     None,
     Open,
     Palette,
@@ -595,8 +596,7 @@ impl Workbench {
             &home.omnibox_input,
             |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.home.selected = 0;
-                    cx.notify();
+                    this.home_filter_changed(cx);
                 }
             },
         ));

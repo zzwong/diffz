@@ -1,12 +1,13 @@
 use super::state::{
     HomeNav, HomeRow, check_status, clamp_selection, format_relative_age, format_relative_iso,
-    needs_github_signin, now_unix_secs, pending_outbox_count, row_marks, session_status,
+    needs_github_signin, now_unix_secs, pending_outbox_count, progress_line, row_marks,
+    session_status, short_title,
 };
 use crate::app::{Panel, Workbench};
 use crate::design::{
     ButtonStyle, NoticeTone, RADIUS_SM, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12, Status,
     TypeStyle, button, card, chip, empty, field, icon_button, keycap, list_row, loading, notice,
-    row, section_heading, status_mark,
+    panel_empty, row, section_heading, status_mark,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{domain::ProviderId, provider::OpenRequest, review_details::ReviewDecision};
@@ -125,12 +126,10 @@ impl Workbench {
                         button("home-top-customize", "Customize", skin)
                             .style(ButtonStyle::Quiet)
                             .on(ground)
-                            .selected(self.home.customize_open && !self.home.customize_from_rail)
+                            .selected(self.home.customize_open)
                             .focus_handle(&self.home.customize_button)
                             .tooltip("Customize Home · ,")
-                            .on_click(
-                                cx.listener(|a, _, w, c| a.toggle_home_customize(false, w, c)),
-                            ),
+                            .on_click(cx.listener(|a, _, w, c| a.toggle_home_customize(w, c))),
                     )
                     .child(self.home.customize_anchor.probe()),
             )
@@ -201,30 +200,18 @@ impl Workbench {
                 );
             }
 
+            // A filter asks for something else than the last review.
             if self.settings.home.show_continue_strip
+                && query.trim().is_empty()
                 && let Some(top) = self.recent.first().cloned()
             {
                 let top_id = top.id.clone();
                 let fresh = fresh_of(&top.id);
                 let age = format_relative_age(top.updated_at, now);
-                let mut details: Vec<String> = Vec::new();
-                if top.total_files > 0 {
-                    details.push(format!(
-                        "{}/{}",
-                        top.reviewed_files,
-                        diffz_core::plural::count(top.total_files, "file", "files")
-                    ));
-                }
-                if top.draft_count > 0 {
-                    details.push(format!(
-                        "{} draft{}",
-                        top.draft_count,
-                        if top.draft_count == 1 { "" } else { "s" }
-                    ));
-                }
-                if !age.is_empty() {
-                    details.push(age);
-                }
+                let mut details = vec![
+                    progress_line(top.reviewed_files, top.total_files, top.draft_count, &age).0,
+                ];
+                details.retain(|text| !text.is_empty());
                 if let Some(f) = fresh {
                     details.push(match f.ahead_commits {
                         Some(n) if n > 0 => format!("+{n} new"),
@@ -267,17 +254,19 @@ impl Workbench {
                             })),
                     );
                 }
-                actions = actions.child(
-                    button("home-continue-all", format!("All {total}"), skin)
-                        .style(ButtonStyle::Quiet)
-                        .on(Ground::Surface)
-                        .on_click(cx.listener(|a, _, _, c| {
-                            a.home.nav = HomeNav::Continue;
-                            a.home.selected = 0;
-                            a.home.keyboard_cursor = false;
-                            c.notify();
-                        })),
-                );
+                if total > 1 {
+                    actions = actions.child(
+                        button("home-continue-all", format!("See All {total}"), skin)
+                            .style(ButtonStyle::Quiet)
+                            .on(Ground::Surface)
+                            .on_click(cx.listener(|a, _, _, c| {
+                                a.home.nav = HomeNav::Continue;
+                                a.home.selected = 0;
+                                a.home.keyboard_cursor = false;
+                                c.notify();
+                            })),
+                    );
+                }
                 notices.push(
                     div()
                         .id("home-continue-strip")
@@ -302,7 +291,12 @@ impl Workbench {
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .child(div().ty(Ty::Heading).truncate().child(top.title))
+                                        .child(
+                                            div()
+                                                .ty(Ty::Heading)
+                                                .truncate()
+                                                .child(short_title(&top.title)),
+                                        )
                                         .child(
                                             div()
                                                 .ty(Ty::Caption)
@@ -324,7 +318,7 @@ impl Workbench {
                         .flex()
                         .flex_col()
                         .child(section_heading("home-signin-heading", "Connect GitHub", skin).on(ground).first())
-                        .child(empty(
+                        .child(panel_empty(
                             "home-signin-note",
                             "Run this command in a terminal to see pull requests and starred repositories, then check again.",
                             skin,
@@ -336,7 +330,6 @@ impl Workbench {
                                 .flex_wrap()
                                 .items_center()
                                 .gap(SPACE_8)
-                                .px(SPACE_8)
                                 .child(command_line("gh auth login", skin, ground))
                                 .child(
                                     button("home-copy-gh-login", "Copy", skin)
@@ -358,7 +351,7 @@ impl Workbench {
                                 ),
                         )
                         .child(section_heading("home-samples-heading", "Try a sample", skin).on(ground))
-                        .child(empty(
+                        .child(panel_empty(
                             "home-samples-note",
                             "Samples, local repositories and patch files work offline.",
                             skin,
@@ -369,7 +362,6 @@ impl Workbench {
                                 .flex()
                                 .flex_wrap()
                                 .gap(SPACE_8)
-                                .px(SPACE_8)
                                 .children(
                                     [
                                         ("home-sample-f01", "Markdown", "F01"),
@@ -577,8 +569,15 @@ impl Workbench {
                         .cursor(cursor)
                         .current(current)
                         .detail(format!(
-                            "{}{sep}{} · @{}",
-                            pr.repo_slug, pr.number, pr.author
+                            "{}{sep}{} · @{}{}",
+                            pr.repo_slug,
+                            pr.number,
+                            pr.author,
+                            if pr.provider == ProviderId::GITLAB {
+                                " · GitLab"
+                            } else {
+                                ""
+                            }
                         ))
                         .on_click(on_click);
                     if let Some(lead) = leading(ix, check_status(pr.checks)) {
@@ -589,34 +588,18 @@ impl Workbench {
                     } else if !age.is_empty() {
                         r = r.tail(age);
                     }
-                    let mut chips = div().flex().items_center().gap(SPACE_4);
-                    let mut any = false;
-                    if pr.provider == ProviderId::GITLAB {
-                        chips = chips.child(chip(
-                            ("home-row-source", ix),
-                            "GitLab",
-                            None,
-                            skin,
-                            ground,
-                        ));
-                        any = true;
-                    }
                     if let Some(decision) = pr.decision {
                         let tone = match decision {
                             ReviewDecision::Approved => Tone::Ok,
                             ReviewDecision::ChangesRequested => Tone::Danger,
                         };
-                        chips = chips.child(chip(
+                        r = r.badge(chip(
                             ("home-row-decision", ix),
                             decision.label(),
                             Some(tone),
                             skin,
                             ground,
                         ));
-                        any = true;
-                    }
-                    if any {
-                        r = r.accessory(chips);
                     }
                     r
                 }
@@ -628,7 +611,7 @@ impl Workbench {
                     } else {
                         "Pull request"
                     };
-                    let mut r = list_row(("home-row", ix), s.title.clone(), skin)
+                    let mut r = list_row(("home-row", ix), short_title(&s.title), skin)
                         .on(ground)
                         .cursor(cursor)
                         .current(current)
@@ -649,34 +632,23 @@ impl Workbench {
                     } else if s.total_files > 0 {
                         r = r.tail(format!("{}/{}", s.reviewed_files, s.total_files));
                     }
-                    let mut chips = div().flex().items_center().gap(SPACE_4);
-                    let mut any = false;
                     if s.draft_count > 0 {
-                        chips = chips.child(chip(
+                        r = r.badge(chip(
                             ("home-row-drafts", ix),
-                            format!(
-                                "{} draft{}",
-                                s.draft_count,
-                                if s.draft_count == 1 { "" } else { "s" }
-                            ),
+                            diffz_core::plural::count(s.draft_count, "draft", "drafts"),
                             Some(Tone::Warn),
                             skin,
                             ground,
                         ));
-                        any = true;
                     }
                     if fresh.is_some() {
-                        chips = chips.child(chip(
+                        r = r.badge(chip(
                             ("home-row-fresh", ix),
                             "New commits",
                             Some(Tone::Accent),
                             skin,
                             ground,
                         ));
-                        any = true;
-                    }
-                    if any {
-                        r = r.accessory(chips);
                     }
                     r
                 }
@@ -741,9 +713,10 @@ impl Workbench {
             list = list.child(loading("home-list-loading", label, skin, ground));
         } else if rows.is_empty() && !needs_github_signin(&self.home.health) {
             let empty_msg = match self.home.nav {
-                HomeNav::Continue => "No saved reviews yet — anything you open waits for you here.",
+                HomeNav::Continue => "No saved reviews yet. Anything you open waits for you here.",
                 HomeNav::LocalGit => "No recent local repositories yet. Paste a repo path above.",
-                _ => "Nothing here.",
+                _ if !query.trim().is_empty() => "No matches. Press Enter to open an address.",
+                _ => "You are all caught up.",
             };
             list = list.child(empty("home-list-empty", empty_msg, skin, ground));
         }

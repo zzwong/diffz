@@ -16,7 +16,7 @@ fn file_source(i: usize, path: String, current: bool, skin: Skin) -> ListRow {
         .path()
         .on(Ground::Raised)
         .role(Role::Button)
-        .detail("Show in Diff")
+        .opens()
         .current(current)
 }
 

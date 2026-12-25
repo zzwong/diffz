@@ -1,5 +1,14 @@
 use super::*;
 
+/// Both values of a change, or the only one when something was added or removed.
+fn change_text(old: Option<&str>, new: Option<&str>) -> String {
+    match (old, new) {
+        (Some(old), Some(new)) if old != new => format!("{old}   →   {new}"),
+        (_, Some(only)) | (Some(only), None) => only.to_owned(),
+        (None, None) => String::new(),
+    }
+}
+
 /// Comparison-backed lenses whose rows are ordered independently of model order.
 pub(super) fn comparison_order(
     key: &str,
@@ -475,7 +484,6 @@ impl Workbench {
                             .collect::<Vec<_>>()
                             .join(" · ")
                     })
-                    .unwrap_or_else(|| "—".into())
                 };
                 let old = values(c.old.as_ref());
                 let new = values(c.new.as_ref());
@@ -510,15 +518,18 @@ impl Workbench {
                     let old_sig = signature(c.old.as_ref());
                     let new_sig = signature(c.new.as_ref());
                     (
-                        format!(
-                            "{}   →   {}",
-                            old_sig.as_deref().unwrap_or("—"),
-                            new_sig.as_deref().unwrap_or("—")
-                        ),
+                        change_text(old_sig.as_deref(), new_sig.as_deref()),
                         Some((old_sig, new_sig)),
                     )
                 } else {
-                    (format!("{}   ·   {old}   →   {new}", path(&file)), None)
+                    let change = change_text(old.as_deref(), new.as_deref());
+                    let place = path(&file);
+                    let detail = if change.is_empty() {
+                        place
+                    } else {
+                        format!("{place}   ·   {change}")
+                    };
+                    (detail, None)
                 };
                 let range = (c.side, c.line, c.end);
                 #[cfg(feature = "syntax")]
@@ -763,4 +774,13 @@ impl Workbench {
             (facts.join(", "), file)
         }
     }
+}
+
+#[::core::prelude::v1::test]
+fn a_one_sided_change_shows_only_its_value() {
+    assert_eq!(change_text(Some("a"), Some("b")), "a   →   b");
+    for (old, new) in [(Some("a"), None), (None, Some("a")), (Some("a"), Some("a"))] {
+        assert_eq!(change_text(old, new), "a");
+    }
+    assert!(change_text(None, None).is_empty());
 }

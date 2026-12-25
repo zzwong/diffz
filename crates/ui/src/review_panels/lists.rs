@@ -91,6 +91,14 @@ fn grouped_checks(checks: &[Check]) -> BTreeMap<CheckGroup, Vec<CheckRow<'_>>> {
     groups
 }
 
+fn sentence_case(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 impl CheckRow<'_> {
     fn into_row(self, skin: Skin, list: &super::PanelList, cx: &mut Context<Workbench>) -> ListRow {
         let Self {
@@ -99,7 +107,11 @@ impl CheckRow<'_> {
             result,
             mark,
         } = self;
-        let word = result.replace('_', " ");
+        let word = match result.to_ascii_lowercase().as_str() {
+            "failure" => "Failed".into(),
+            "success" => "Passed".into(),
+            other => sentence_case(&other.replace('_', " ")),
+        };
         let detail = if check.kind.is_empty() {
             word.clone()
         } else {

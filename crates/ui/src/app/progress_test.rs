@@ -588,6 +588,59 @@ fn the_last_mark_retires_the_hovered_action(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_pressed_control_keeps_its_tooltip_away_until_the_pointer_leaves(cx: &mut TestAppContext) {
+    use gpui_kit::{point, px, size, test::TestWindowExt};
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.install(opened("only.rs", "text"), vec![], cx);
+        });
+        window.render_frame(cx);
+    });
+    let pointer = cx.update(|w, _| w.find("mark-reviewed").bounds().center());
+    let shown = |cx: &mut gpui_kit::VisualTestContext, at| {
+        cx.simulate_mouse_move(at, None, Default::default());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        [
+            "tooltip-Mark reviewed and go to the next unreviewed file",
+            "tooltip-Mark this file unreviewed",
+        ]
+        .into_iter()
+        .any(|tip| cx.debug_bounds(tip).is_some())
+    };
+    let beside = pointer + point(px(1.), px(0.));
+    assert!(shown(cx, pointer));
+    cx.simulate_click(pointer, Default::default());
+    assert!(!shown(cx, beside));
+    assert!(!shown(cx, point(px(450.), px(500.))));
+    assert!(shown(cx, pointer));
+}
+
+#[gpui_kit::test]
+fn the_tree_follows_a_file_opened_from_elsewhere(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|_, cx| {
+        view.update(cx, |app, cx| {
+            let mut review = opened("a.rs", "a");
+            review
+                .snapshot
+                .patch
+                .files
+                .extend(opened("b.rs", "b").snapshot.patch.files);
+            let last = review.snapshot.patch.files[1].id.clone();
+            app.install(review, vec![], cx);
+            assert_eq!(app.browser.rows[app.browser.cursor].label, "a.rs");
+            app.select_file(last, cx);
+            assert_eq!(app.browser.rows[app.browser.cursor].label, "b.rs");
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn advancing_into_a_collapsed_folder_reveals_the_next_file(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     cx.update(|_, cx| {

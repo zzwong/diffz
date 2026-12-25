@@ -1653,6 +1653,8 @@ impl RenderOnce for Field {
             .aria_label(self.label.clone())
             .appearance(false)
             .bordered(false)
+            // The frame insets the text already.
+            .px_0()
             .ty(Ty::Body)
             .text_color(self.skin.ink(Ink::Text, fill));
         let input = if self.number {
@@ -1745,7 +1747,7 @@ impl TextArea {
             .when(self.flexible, |d| {
                 d.min_h(TEXT_AREA_HEIGHT - ROW_HEIGHT_TWO_LINE)
             })
-            .px(SPACE_8)
+            // Kit insets the lines of a multiline input itself.
             .py(SPACE_4)
             .rounded(RADIUS_MD)
             .border_1()

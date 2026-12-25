@@ -87,6 +87,18 @@ fn gh_auth_status_detects_offline_failures() {
 }
 
 #[test]
+fn a_rate_limited_gh_check_does_not_ask_for_a_sign_in() {
+    let health = parse_gh_auth_status(
+        b"",
+        b"X Failed to log in to github.com\n- The token in keyring is invalid.\n- Error: HTTP 403: API rate limit exceeded",
+        false,
+    );
+    assert_eq!(health.status, ToolStatus::Error);
+    assert_eq!(health.detail, "rate limited");
+    assert_eq!(health.fix_command, None);
+}
+
+#[test]
 fn glab_auth_status_parses_account_and_offline_states() {
     let ready = parse_glab_auth_status(
         "gitlab.com\n  \u{2713} Logged in to gitlab.com as gluser (keyring)\n".as_bytes(),

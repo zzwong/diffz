@@ -223,7 +223,7 @@ fn clickable_link(
         .gap(SPACE_4)
         .h(CONTROL_HEIGHT)
         .px(SPACE_8)
-        .rounded_md()
+        .rounded(RADIUS_MD)
         .border_1()
         .border_color(if view.selected {
             skin.accent
@@ -438,14 +438,14 @@ impl Workbench {
             sources = sources.child(
                 div()
                     .h(px(36.))
-                    .rounded_md()
+                    .rounded(RADIUS_MD)
                     .border_1()
                     .border_color(if current { skin.accent } else { skin.border })
                     .bg(fill)
                     .text_color(skin.ink(Ink::Text, fill))
-                    .px_2()
+                    .px(SPACE_8)
                     .h_flex()
-                    .gap_1()
+                    .gap(SPACE_4)
                     .child(div().min_w_0().truncate().child(name.to_owned()))
                     .when(also_changed, |d| {
                         d.child(
@@ -507,8 +507,7 @@ impl Workbench {
             targets = targets.child(
                 div().h(px(54.)).justify_center().v_flex().child(
                     list_row(("lens-node", i), c.item().label.clone(), skin)
-                        .current(selected == i)
-                        .cursor(selected == i)
+                        .selected_in(selected == i, &self.lenses.focus_handle(cx))
                         .detail(detail)
                         .tooltip(tooltip)
                         .on_click(cx.listener(move |a, _, _, cx| {
@@ -561,7 +560,7 @@ impl Workbench {
             .test_support()
             .v_flex()
             .flex_shrink_0()
-            .gap_1();
+            .gap(SPACE_4);
         if key == "dependencies" && !standalone {
             block = block.child(
                 div()
@@ -603,7 +602,11 @@ impl Workbench {
         }
         let job = selected.change.item().id.clone();
         let row_index = selected.row;
-        let mut block = div().id("workflow-links").test_support().v_flex().gap_1();
+        let mut block = div()
+            .id("workflow-links")
+            .test_support()
+            .v_flex()
+            .gap(SPACE_4);
         for (index, entry) in entries.into_iter().enumerate() {
             let state = entry.state();
             let (side, line, end) = entry.target;
@@ -665,7 +668,7 @@ impl Workbench {
             .id("schema-detail")
             .test_support()
             .v_flex()
-            .gap_1()
+            .gap(SPACE_4)
             .flex_shrink_0();
         let relations = link_entries(change);
         if !relations.is_empty() {
@@ -711,9 +714,9 @@ impl Workbench {
             block = block.child(
                 div()
                     .h_flex()
-                    .gap_2()
-                    .px(crate::design::SPACE_2)
-                    .py(crate::design::SPACE_2)
+                    .gap(SPACE_8)
+                    .px(SPACE_2)
+                    .py(SPACE_2)
                     .child(cell(Some(&label), key_muted))
                     .child(cell(Some(value), key_muted))
                     .child(
@@ -757,10 +760,10 @@ impl Workbench {
                 .aria_description(detail)
                 .h_flex()
                 .items_center()
-                .gap_2()
-                .px(crate::design::SPACE_2)
-                .py(crate::design::SPACE_2)
-                .rounded_md()
+                .gap(SPACE_8)
+                .px(SPACE_2)
+                .py(SPACE_2)
+                .rounded(RADIUS_MD)
                 .cursor_pointer()
                 .text_color(text)
                 .when(current, |d| d.bg(fill).border_1().border_color(skin.accent))
@@ -875,8 +878,7 @@ impl Workbench {
                         list_row(("workflow-job", i), title, skin)
                             .detail(detail)
                             .tooltip(tooltip)
-                            .current(selected == i)
-                            .cursor(selected == i)
+                            .selected_in(selected == i, &self.lenses.focus_handle(cx))
                             .on_click(cx.listener(move |a, _, _, cx| {
                                 a.select_result(offset + i, false, None, cx)
                             })),
@@ -884,10 +886,10 @@ impl Workbench {
                 } else {
                     column = column.child(
                         div()
-                            .rounded_md()
+                            .rounded(RADIUS_MD)
                             .border_1()
                             .border_color(skin.border)
-                            .p_2()
+                            .p(SPACE_8)
                             .truncate()
                             .child(title),
                     );

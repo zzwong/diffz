@@ -134,6 +134,46 @@ pub(crate) fn watch_tip(window: &Window, cx: &mut App) -> Rc<TipBounds> {
     bounds
 }
 
+/// The control last pressed. Its tip stays away until the pointer leaves, so it never covers
+/// the panel or menu the press opened.
+#[derive(Default)]
+struct Pressed(Option<(WindowId, Bounds<Pixels>)>);
+impl Global for Pressed {}
+
+fn is_pressed(at: Point<Pixels>, window: &Window, cx: &App) -> bool {
+    cx.try_global::<Pressed>()
+        .and_then(|pressed| pressed.0)
+        .is_some_and(|(id, bounds)| {
+            id == window.window_handle().window_id() && bounds.contains(&at)
+        })
+}
+
+fn watch_press() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let id = window.window_handle().window_id();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
+                if phase.capture() && bounds.contains(&event.position) {
+                    cx.set_global(Pressed(Some((id, bounds))));
+                }
+            });
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.capture()
+                    && cx
+                        .try_global::<Pressed>()
+                        .and_then(|pressed| pressed.0)
+                        .is_some_and(|(at, held)| at == id && !held.contains(&event.position))
+                {
+                    cx.set_global(Pressed(None));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 #[derive(Clone)]
 enum TipText {
     Hint(SharedString),
@@ -144,10 +184,14 @@ struct Tip {
     text: TipText,
     skin: Skin,
     shift: Pixels,
+    anchored: bool,
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.anchored && is_pressed(window.mouse_position(), window, cx) {
+            return div();
+        }
         let card = match &self.text {
             TipText::Hint(text) => tooltip_card("tooltip", text, self.skin),
             // A press can arrive over the card without a preceding pointer move.
@@ -217,7 +261,8 @@ where
 {
     let bounds = Rc::new(Cell::new(None));
     let seen = bounds.clone();
-    el.on_prepaint(move |b, _, _| seen.set(Some(anchor(b, clearance))))
+    el.child(watch_press())
+        .on_prepaint(move |b, _, _| seen.set(Some(anchor(b, clearance))))
         .tooltip(move |window, cx| tip_view(text.clone(), skin, bounds.get(), window, cx))
 }
 
@@ -241,7 +286,13 @@ fn tip_view(
         window.mouse_position(),
         window.viewport_size().height,
     );
-    cx.new(|_| Tip { text, skin, shift }).into()
+    cx.new(|_| Tip {
+        text,
+        skin,
+        shift,
+        anchored: trigger.is_some(),
+    })
+    .into()
 }
 
 #[cfg(test)]

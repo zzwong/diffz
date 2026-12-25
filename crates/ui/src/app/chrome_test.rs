@@ -978,3 +978,37 @@ fn source_scrolls_beside_review_but_not_behind_sheet(cx: &mut TestAppContext) {
         });
     }
 }
+
+#[gpui_kit::test]
+fn the_lens_overview_keeps_prose_rendered_until_a_lens_opens(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            rich_review(app, cx);
+            app.show_lenses(window, cx);
+            assert!(app.lenses.open && app.lenses.page.is_empty());
+            assert!(app.rich_active());
+            app.lenses.page = "moves";
+            assert!(!app.rich_active());
+            app.inspector_visible = false;
+            assert!(app.rich_active());
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn a_panel_opens_without_an_older_message(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |app, cx| {
+            app.status = "This file has no earlier hunk.".into();
+            app.track_status(cx);
+            app.command(Command::Palette, window, cx);
+            app.track_status(cx);
+            assert!(app.status.is_empty());
+            app.status = "Enter a file path.".into();
+            app.track_status(cx);
+            assert_eq!(app.status, "Enter a file path.");
+        });
+    });
+}
