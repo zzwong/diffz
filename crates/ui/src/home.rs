@@ -562,7 +562,7 @@ impl Workbench {
             .min_h_0()
             .bg(skin.base)
             .border_1()
-            .border_color(skin.border)
+            .border_color(skin.workspace_edge())
             .rounded(crate::design::RADIUS_LG)
             .overflow_hidden()
             .mr(crate::design::SPACE_8)

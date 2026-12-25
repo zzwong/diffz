@@ -428,8 +428,9 @@ state directory and opens no review.
   for a picture, a floating form beside a row, or a menu anchored to a control,
   240 to 360 px wide), `menu`
   and `menu_row`, `path_heading` for a header whose title is a path, `Notice` in
-  five tones (Neutral, Accent, Ok, Warning, Danger), `note` (a grey Caption
-  sentence that states a fact), `empty`, `loading` (a Caption beside the Working
+  five tones (Neutral, Accent, Ok, Warning, Danger), `floating_status` (a
+  passing message over the bottom of the diff, which takes no room in the
+  layout and no clicks), `note` (a grey Caption sentence that states a fact), `empty`, `loading` (a Caption beside the Working
   mark), and `panel_empty` and `panel_loading`, the same two on a panel's
   text edge.
 - `tooltip.rs`: the tooltip card (Caption on the raised ground with the overlay's

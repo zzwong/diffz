@@ -93,6 +93,17 @@ impl Skin {
         self
     }
 
+    /// The line around the workspace. The dark rail is already darker than the
+    /// workspace, so the line takes the rail's fill and disappears. The light
+    /// rail shares the toolbar's surface and needs a visible one.
+    pub(crate) fn workspace_edge(self) -> Hsla {
+        if self.dark {
+            self.reader_rail().surface
+        } else {
+            self.border
+        }
+    }
+
     /// A docked sheet shares its neighbour's surface, including the
     /// colour used to solve control and text contrast.
     pub(crate) fn docked(mut self) -> Self {

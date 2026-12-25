@@ -963,7 +963,7 @@ fn sheet_split(groups: &[SheetGroup]) -> usize {
 }
 /// Decide whether a status message belongs in a panel; navigation updates from
 /// file changes and edge scrolling remain in the main view.
-fn panel_status(status: &str) -> bool {
+pub(crate) fn panel_status(status: &str) -> bool {
     !(status.is_empty()
         || status == "Home synced."
         || status.starts_with("Snapshot loaded.")

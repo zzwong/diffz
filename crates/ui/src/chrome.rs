@@ -1,6 +1,7 @@
 mod files;
 #[cfg(test)]
 pub(crate) mod node_count;
+pub(crate) mod status;
 mod workspace;
 use crate::commands::tip;
 use crate::icons::AppIcon;
@@ -358,20 +359,19 @@ impl Workbench {
                             .gap(SPACE_8)
                             .pr(SPACE_8)
                             .child(
-                                bar_toggle(
+                                icon_button(
                                     "home-rail-toggle",
                                     IconName::PanelLeft,
                                     "Toggle Home sidebar",
-                                    self.home.rail_visible,
                                     skin,
-                                    bar,
                                 )
+                                .style(ButtonStyle::Quiet)
+                                .on(bar)
                                 .tooltip(tip("Toggle sidebar", Command::Files))
                                 .on_click(
                                     cx.listener(|a, _, w, c| a.command(Command::Files, w, c)),
                                 ),
                             )
-                            .child(chip("home-chip", "Home", Some(Tone::Accent), skin, bar))
                             .when_some(last_title, |d, last| {
                                 d.child(
                                     bar_button("home-return-reader", last, skin, bar)
@@ -852,11 +852,7 @@ impl Workbench {
                 )
                 .into_any_element();
         }
-        let skin = if self.showing_home {
-            self.skin().reader_rail()
-        } else {
-            self.skin()
-        };
+        let skin = self.skin().reader_rail();
         let bar = Ground::Surface;
         let mut strip = div()
             .h_flex()
@@ -864,8 +860,6 @@ impl Workbench {
             .px(SPACE_8)
             .h(BAR_HEIGHT)
             .flex_shrink_0()
-            .when(!self.showing_home, |d| d.border_t_1())
-            .border_color(skin.border)
             .bg(skin.surface)
             .ty(Ty::Caption)
             .text_color(skin.ink(Ink::Muted, skin.surface));
@@ -894,17 +888,9 @@ impl Workbench {
             return strip.into_any_element();
         }
         if !self.showing_home {
-            let status = self.footer_status();
-            let show = !status.is_empty()
-                && status != "Home synced."
-                && !status.starts_with("Snapshot loaded.")
-                && !self.progress_feedback();
             return div()
                 .v_flex()
                 .flex_shrink_0()
-                .when(show, |d| {
-                    d.child(strip.child(div().flex_1().truncate().child(status.to_owned())))
-                })
                 .when(!self.files_visible, |d| {
                     d.child(self.file_navigation(window, cx))
                 })

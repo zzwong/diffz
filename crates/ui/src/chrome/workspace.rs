@@ -169,7 +169,11 @@ impl Workbench {
                             .mr(SPACE_8)
                             .when(!pinned, |d| d.ml(SPACE_8))
                             .rounded_t(RADIUS_LG)
-                            .border_1()
+                            .border_color(skin.workspace_edge())
+                            .border_t_1()
+                            .border_l_1()
+                            .border_r_1()
+                            .when(!skin.is_dark(), |d| d.border_b_1())
                     })
                     .when(!framed, |d| d.border_b_1()),
             )
@@ -453,7 +457,7 @@ impl Workbench {
 }
 
 impl Workbench {
-    pub(super) fn progress_feedback(&self) -> bool {
+    pub(crate) fn progress_feedback(&self) -> bool {
         let status = self.footer_status();
         status == "Saving…"
             || status.starts_with("Source unchanged")
