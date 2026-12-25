@@ -38,6 +38,7 @@ impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         diffz_core::timing::mark_once("first render");
         let scoped = self.scoped();
+        self.track_status(cx);
         if !scoped {
             self.browser
                 .restore_focus(&mut self.return_focus, window, cx);
@@ -97,6 +98,7 @@ impl Render for Workbench {
             .flex_1()
             .min_w_0()
             .min_h_0()
+            .relative()
             .when(reader, |d| d.bg(skin.base).overflow_hidden());
         if scoped {
             source = source.child(self.toolbar(f32::from(self.diff_pane_width(window)), cx).0);
@@ -287,6 +289,7 @@ impl Render for Workbench {
             (Some(content), None) => content,
             (None, _) => self.reader(placement.clone(), window, cx),
         });
+        source = source.children(self.status_overlay());
         let mut body = div()
             .h_flex()
             .items_stretch()
@@ -319,7 +322,7 @@ impl Render for Workbench {
                         .border_l_1()
                         .border_r_1()
                         .border_b_1()
-                        .border_color(skin.border)
+                        .border_color(skin.workspace_edge())
                         .mr(SPACE_8)
                         .when(self.files_visible, |d| d.mb(SPACE_8))
                 })

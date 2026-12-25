@@ -7,6 +7,20 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Pull request descriptions in the Home briefing render as Markdown instead of
+  showing raw links and HTML tags.
+- Status messages such as "Keep pulling for the next file" float over the diff
+  and fade after a few seconds. They no longer add a bar that moves the layout.
+- In dark themes, the reader and Home workspaces are set apart by their fill
+  and rounded corners, without a border.
+- Home no longer has a bar of key hints along the bottom. **Outbox**,
+  **Appearance…**, the command palette and the light or dark toggle are in the
+  top bar.
+- Home's top bar no longer shows a **Home** label that looked like a button. Its
+  sidebar toggle matches the one in the reader.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

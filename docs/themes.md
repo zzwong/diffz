@@ -8,7 +8,7 @@ theme files in use reload as you edit them.
 
 ## File icons
 
-Open **Appearance…** from the palette button in the status bar. Under
+Open **Appearance…** from the palette button in the top bar. Under
 **Use color for file icons**, choose **Always**, **Selected** or **Never**.
 **Selected** uses colour for the current file and the file under the pointer,
 except on the solid keyboard cursor. A missing or unknown value defaults to

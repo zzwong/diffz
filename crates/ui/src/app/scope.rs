@@ -250,6 +250,7 @@ impl Workbench {
             display.status = message;
         } else {
             self.status = message;
+            self.status_toast.renew();
         }
     }
 

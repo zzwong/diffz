@@ -562,7 +562,7 @@ impl Workbench {
             .min_h_0()
             .bg(skin.base)
             .border_1()
-            .border_color(skin.border)
+            .border_color(skin.workspace_edge())
             .rounded(crate::design::RADIUS_LG)
             .overflow_hidden()
             .mr(crate::design::SPACE_8)
@@ -572,7 +572,7 @@ impl Workbench {
         if show_brief && !overlay {
             workspace = workspace.child(self.home_briefing(false, &rows, cx));
         }
-        row = row.child(workspace);
+        row = row.child(workspace.relative().children(self.status_overlay()));
         if show_brief && overlay {
             row = row.child(self.home_briefing(true, &rows, cx));
         }

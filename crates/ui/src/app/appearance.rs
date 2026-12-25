@@ -800,6 +800,9 @@ mod tests {
             assert!(!app.dark);
             assert!(app.status.starts_with("Theme reloaded:"));
         });
+        // The status message fades on its own timer.
+        cx.executor().timer(Duration::from_secs(9)).await;
+        cx.run_until_parked();
         assert!(!cx.dispatcher.scheduler().has_pending_tasks());
     }
 

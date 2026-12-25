@@ -297,9 +297,50 @@ pub fn parse_github_starred(value: &Value) -> Vec<StarredRepo> {
 fn truncate_excerpt(body: &str, max_chars: usize) -> String {
     let trimmed = body.trim();
     if let Some((idx, _)) = trimmed.char_indices().nth(max_chars) {
-        return format!("{}…", trimmed[..idx].trim_end());
+        return format!("{}…", without_cut_markup(&trimmed[..idx]).trim_end());
     }
     trimmed.to_string()
+}
+
+/// Drop a tag or link destination the cut left open, which would render as raw source.
+fn without_cut_markup(cut: &str) -> &str {
+    if let Some(at) = cut.rfind('<')
+        && !cut[at..].contains('>')
+        && cut[at + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
+    {
+        return &cut[..at];
+    }
+    if let Some(at) = cut.rfind("](")
+        && !cut[at..].contains([')', '\n'])
+        && let Some(open) = cut[..at].rfind('[')
+    {
+        return cut[..open].trim_end_matches('!');
+    }
+    cut
+}
+
+#[cfg(test)]
+mod excerpt_tests {
+    use super::truncate_excerpt;
+
+    #[test]
+    fn a_cut_inside_markup_drops_the_unfinished_piece() {
+        let cut = |body: &str, at: &str| truncate_excerpt(body, body.find(at).unwrap() + at.len());
+        assert_eq!(
+            cut("Read <a href=\"https://x.org\">it</a>", "https"),
+            "Read…"
+        );
+        assert_eq!(cut("Read [notes](https://x.org) now", "https"), "Read…");
+        assert_eq!(cut("See ![shot](https://x.org/a.png) now", "https"), "See…");
+        assert_eq!(
+            cut("Keep a < b when it is short", "when"),
+            "Keep a < b when…"
+        );
+        assert_eq!(
+            cut("Read [notes](https://x.org) now and then", "now"),
+            "Read [notes](https://x.org) now…"
+        );
+    }
 }
 
 pub fn parse_github_pr_briefing(

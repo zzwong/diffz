@@ -270,6 +270,7 @@ pub(crate) struct Workbench {
     pub rich_cache: Option<crate::rich_view::RichCache>,
     pub font_family: String,
     pub status: String,
+    pub(crate) status_toast: crate::chrome::status::StatusToast,
     pub theme: Option<AppTheme>,
     pub theme_path: Option<PathBuf>,
     pub theme_mtime: Option<SystemTime>,
@@ -680,7 +681,8 @@ impl Workbench {
                     "DejaVu Sans Mono".into()
                 }
             }),
-            status: "Open a hosted review, fixture, patch, or local Git comparison.".into(),
+            status: WELCOME.into(),
+            status_toast: Default::default(),
             theme: None,
             theme_path: None,
             theme_mtime: None,
@@ -1467,4 +1469,7 @@ mod scope_test;
 #[cfg(test)]
 mod source_test;
 #[cfg(test)]
+mod status_test;
+#[cfg(test)]
 mod switch_test;
+pub(crate) const WELCOME: &str = "Open a hosted review, fixture, patch, or local Git comparison.";

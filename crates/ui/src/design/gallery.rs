@@ -2263,6 +2263,12 @@ impl Gallery {
                         .child(notice("notice-danger", NoticeTone::Danger, "gh could not reach GitHub. Check your connection, then press Refresh.", skin).on(on)),
                 ),
                 specimen(
+                    "Floating status",
+                    Some("A passing message over the diff. It never moves the layout."),
+                    skin,
+                    floating_status("floating-status", "Keep pulling for the next file", skin),
+                ),
+                specimen(
                     "Note",
                     Some("A grey fact that says what the content below it is."),
                     skin,

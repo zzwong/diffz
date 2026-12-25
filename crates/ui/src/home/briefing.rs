@@ -6,12 +6,15 @@ use super::state::{
 use crate::app::Workbench;
 use crate::design::{
     Button, ButtonStyle, NoticeTone, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16, TypeStyle,
-    arrow_between, button, card, chip, empty, icon_button, loading, note, notice, panel_header,
-    section_heading, sheet_shadow,
+    arrow_between, button, card, chip, empty, icon_button, loading, markdown, note, notice,
+    panel_header, section_heading, sheet_shadow,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{
-    domain::ProviderId, home::ChecksState, provider::OpenRequest, review_details::ReviewDecision,
+    domain::ProviderId,
+    home::ChecksState,
+    provider::OpenRequest,
+    review_details::{ReviewDecision, visible_markdown},
 };
 use gpui_kit::component::IconName;
 use gpui_kit::{prelude::*, *};
@@ -155,6 +158,7 @@ impl Workbench {
                     let sep = if gitlab { "!" } else { "#" };
                     let reference = format!("{}{sep}{}", summary.repo_slug, summary.number);
                     let reference_copy = reference.clone();
+                    let reference_id = reference.clone();
 
                     let saved_session = self.recent.iter().find(|s| {
                         s.provider.as_ref() == Some(&summary.provider)
@@ -326,21 +330,17 @@ impl Workbench {
                                     section_heading("brief-excerpt-heading", "Description", skin)
                                         .on(ground),
                                 )
-                                .child(
-                                    card("brief-excerpt-card", "Description", skin).row(
-                                        card_cell().child(
-                                            div()
-                                                .ty(Ty::Body)
-                                                .text_color(
-                                                    skin.ink(
-                                                        Ink::Text,
-                                                        skin.ground(Ground::Raised),
-                                                    ),
-                                                )
-                                                .child(b.body_excerpt.clone()),
-                                        ),
-                                    ),
-                                );
+                                .child(card("brief-excerpt-card", "Description", skin).row(
+                                    card_cell().child(markdown(
+                                        SharedString::from(format!(
+                                            "brief-excerpt-{}-{}",
+                                            summary.provider, reference_id
+                                        )),
+                                        visible_markdown(&b.body_excerpt),
+                                        skin,
+                                        Ground::Raised,
+                                    )),
+                                ));
                         }
                         if !b.files.is_empty() {
                             let raised = skin.ground(Ground::Raised);

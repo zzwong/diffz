@@ -1496,6 +1496,34 @@ impl RenderOnce for Notice {
     }
 }
 
+/// A passing status that floats over the content. It takes no room and no clicks.
+pub fn floating_status(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    skin: Skin,
+) -> Stateful<Div> {
+    let text = text.into();
+    let id = id.into();
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .max_w_full()
+        .px(SPACE_12)
+        .py(SPACE_8)
+        .rounded(RADIUS_LG)
+        .bg(skin.raised)
+        .border_1()
+        .border_color(skin.border)
+        .shadow(floating_card_shadow())
+        .ty(Ty::Caption)
+        .text_color(skin.ink(Ink::Text, skin.raised))
+        .whitespace_normal()
+        .child(text)
+}
+
 /// A grey sentence in Caption that says what the content around it is, such as when a list
 /// was captured. It states a fact; a notice is for what needs attention.
 pub fn note(
