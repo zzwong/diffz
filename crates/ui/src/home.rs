@@ -572,7 +572,7 @@ impl Workbench {
         if show_brief && !overlay {
             workspace = workspace.child(self.home_briefing(false, &rows, cx));
         }
-        row = row.child(workspace);
+        row = row.child(workspace.relative().children(self.status_overlay()));
         if show_brief && overlay {
             row = row.child(self.home_briefing(true, &rows, cx));
         }

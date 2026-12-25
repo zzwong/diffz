@@ -681,7 +681,7 @@ impl Workbench {
                     "DejaVu Sans Mono".into()
                 }
             }),
-            status: "Open a hosted review, fixture, patch, or local Git comparison.".into(),
+            status: WELCOME.into(),
             status_toast: Default::default(),
             theme: None,
             theme_path: None,
@@ -1472,3 +1472,4 @@ mod source_test;
 mod status_test;
 #[cfg(test)]
 mod switch_test;
+pub(crate) const WELCOME: &str = "Open a hosted review, fixture, patch, or local Git comparison.";

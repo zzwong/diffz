@@ -10,8 +10,7 @@ use crate::{
     commands::Command,
     design::{
         BAR_HEIGHT, ButtonStyle, ICON_SIZE, ReviewTitle, Role as Ty, SPACE_4, SPACE_8, SPACE_12,
-        TypeStyle, arrow, button, chip, icon_button, key_hint, review_title,
-        with_title_bar_tooltip,
+        TypeStyle, arrow, button, chip, icon_button, review_title, with_title_bar_tooltip,
     },
     theme::{Ground, Ink, Skin, Tone},
 };
@@ -130,96 +129,6 @@ fn state_chip(remote: Option<&RemoteTarget>) -> Option<(&'static str, Option<Ton
         Some(("Closed", None))
     } else {
         None
-    }
-}
-
-/// What the footer knows about the moment, so the hints can follow it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct HintContext {
-    pub source_open: bool,
-    pub tree_focused: bool,
-    pub find_focused: bool,
-    pub selection: bool,
-}
-pub(crate) struct Hint {
-    /// Commands whose bound keys make the key text; empty when `fixed` supplies it.
-    keys: &'static [Command],
-    /// Key text for a hint no command owns: a modifier prefix and the key after it.
-    fixed: (&'static str, &'static str),
-    pub(crate) label: &'static str,
-    /// What a click runs; without one the hint is a plain chip.
-    command: Option<Command>,
-}
-impl Hint {
-    fn key_text(&self) -> String {
-        if self.keys.is_empty() {
-            crate::commands::fixed_key(self.fixed.0, self.fixed.1)
-        } else {
-            self.keys
-                .iter()
-                .copied()
-                .filter_map(crate::commands::shortcut)
-                .collect::<Vec<_>>()
-                .join(" ")
-        }
-    }
-}
-const fn run(keys: &'static [Command], label: &'static str, command: Command) -> Hint {
-    Hint {
-        keys,
-        fixed: ("", ""),
-        label,
-        command: Some(command),
-    }
-}
-const fn fixed(modifier: &'static str, key: &'static str, label: &'static str) -> Hint {
-    Hint {
-        keys: &[],
-        fixed: (modifier, key),
-        label,
-        command: None,
-    }
-}
-/// Pick the few hints worth the footer's width for what is on screen.
-pub(crate) fn footer_hints(ctx: HintContext) -> &'static [Hint] {
-    const NO_SOURCE: &[Hint] = &[
-        run(&[Command::Open], "open source", Command::Open),
-        run(&[Command::Recent], "recent reviews", Command::Recent),
-    ];
-    const TREE: &[Hint] = &[
-        fixed("", "↵", "open"),
-        fixed("", "Space", "reviewed"),
-        fixed("", "← →", "fold"),
-    ];
-    const FIND: &[Hint] = &[
-        fixed("", "↵", "next"),
-        fixed("shift-", "↵", "previous"),
-        run(&[Command::Cancel], "close", Command::Cancel),
-    ];
-    const SELECTION: &[Hint] = &[
-        run(&[Command::Comment], "comment", Command::Comment),
-        run(&[Command::Copy], "copy", Command::Copy),
-        run(&[Command::Cancel], "clear", Command::Cancel),
-    ];
-    const READING: &[Hint] = &[
-        run(&[Command::NextHunk], "next hunk", Command::NextHunk),
-        run(
-            &[Command::PreviousFile, Command::NextFile],
-            "files",
-            Command::NextFile,
-        ),
-        run(&[Command::Comment], "comment", Command::Comment),
-    ];
-    if !ctx.source_open {
-        NO_SOURCE
-    } else if ctx.tree_focused {
-        TREE
-    } else if ctx.find_focused {
-        FIND
-    } else if ctx.selection {
-        SELECTION
-    } else {
-        READING
     }
 }
 
@@ -349,6 +258,7 @@ impl Workbench {
                                 el.child(line_counts(adds, dels, skin, bar))
                             })
                     } else {
+                        let narrow = window.viewport_size().width < px(720.);
                         let last_title = self.active.as_ref().map(|a| a.snapshot.title.clone());
                         div()
                             .absolute()
@@ -376,7 +286,7 @@ impl Workbench {
                                 d.child(
                                     bar_button("home-return-reader", last, skin, bar)
                                         .icon(AppIcon::ArrowLeft)
-                                        .max_width(px(260.))
+                                        .max_width(px(if narrow { 140. } else { 260. }))
                                         .a11y_label("Return to active review")
                                         .tooltip("Return to active review")
                                         .on_click(cx.listener(|a, _, _, c| a.return_to_reader(c))),
@@ -407,6 +317,34 @@ impl Workbench {
                                     cx.listener(|a, _, w, c| a.command(Command::Refresh, w, c)),
                                 ),
                             )
+                            .child(self.outbox_button(cx))
+                            .child(self.tool(
+                                "themes",
+                                IconName::Palette,
+                                "Appearance…",
+                                Command::Themes,
+                                cx,
+                            ))
+                            .when(!narrow, |d| {
+                                d.child(self.tool(
+                                    "commands",
+                                    IconName::Command,
+                                    "Command palette",
+                                    Command::Palette,
+                                    cx,
+                                ))
+                            })
+                            .child(self.tool(
+                                "theme",
+                                if self.dark {
+                                    IconName::Sun
+                                } else {
+                                    IconName::Moon
+                                },
+                                "Toggle appearance",
+                                Command::Theme,
+                                cx,
+                            ))
                     }),
             )
             .into_any_element()
@@ -803,21 +741,6 @@ impl Workbench {
             .child(controls);
         (bar.into_any_element(), height)
     }
-    pub(crate) fn hint_context(&self, window: &Window, cx: &App) -> HintContext {
-        HintContext {
-            // A review stays loaded while Home is on screen, so the loaded review is not what
-            // the window shows.
-            source_open: !self.showing_home && self.active.is_some(),
-            tree_focused: self.browser.focus.is_focused(window),
-            find_focused: self.find_visible
-                && (self.find_input.read(cx).focus_handle(cx).is_focused(window)
-                    || self.find_next_focus.contains_focused(window, cx)),
-            selection: self
-                .viewport
-                .as_ref()
-                .is_some_and(|v| v.borrow().selection.is_some()),
-        }
-    }
     pub(crate) fn footer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(d) = &self.scope.display {
             let skin = self.skin();
@@ -887,67 +810,12 @@ impl Workbench {
             }
             return strip.into_any_element();
         }
-        if !self.showing_home {
-            return div()
-                .v_flex()
-                .flex_shrink_0()
-                .when(!self.files_visible, |d| {
-                    d.child(self.file_navigation(window, cx))
-                })
-                .into_any_element();
-        }
-        let hints: &[Hint] = if f32::from(window.viewport_size().width) < 600. {
-            &[]
-        } else {
-            footer_hints(self.hint_context(window, cx))
-        };
-        for (ix, hint) in hints.iter().enumerate() {
-            let hint_view = key_hint(("hint", ix), hint.key_text(), hint.label, skin).on(bar);
-            strip = strip.child(match hint.command {
-                Some(command) => hint_view
-                    .on_click(cx.listener(move |a, _, w, c| a.command(command, w, c)))
-                    .into_any_element(),
-                None => hint_view.into_any_element(),
-            });
-        }
-        strip
-            .child(
-                key_hint("hint-keys", "?", "keys", skin)
-                    .on(bar)
-                    .tooltip(tip("Keyboard shortcuts", Command::Keys))
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Keys, w, c))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_ellipsis()
-                    .child(self.footer_status().to_owned()),
-            )
-            .child(self.outbox_button(cx))
-            .child(
-                icon_button(
-                    "theme",
-                    if self.dark {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    },
-                    "Toggle light or dark appearance",
-                    skin,
-                )
-                .style(ButtonStyle::Quiet)
-                .on(bar)
-                .tooltip("Toggle appearance")
-                .on_click(cx.listener(|a, _, w, c| a.command(Command::Theme, w, c))),
-            )
-            .child(
-                icon_button("themes", IconName::Palette, "Appearance…", skin)
-                    .style(ButtonStyle::Quiet)
-                    .on(bar)
-                    .tooltip("Appearance…")
-                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Themes, w, c))),
-            )
+        div()
+            .v_flex()
+            .flex_shrink_0()
+            .when(!self.showing_home && !self.files_visible, |d| {
+                d.child(self.file_navigation(window, cx))
+            })
             .into_any_element()
     }
 }
@@ -988,111 +856,6 @@ mod tests {
     fn titlebar_keeps_the_dependency_inset_outside_macos_fullscreen() {
         assert_eq!(titlebar_left_inset(true, false), None);
         assert_eq!(titlebar_left_inset(false, true), None);
-    }
-
-    const READING: HintContext = HintContext {
-        source_open: true,
-        tree_focused: false,
-        find_focused: false,
-        selection: false,
-    };
-
-    fn labels(ctx: HintContext) -> Vec<&'static str> {
-        footer_hints(ctx).iter().map(|h| h.label).collect()
-    }
-
-    #[::core::prelude::v1::test]
-    fn an_empty_workbench_offers_a_source() {
-        assert_eq!(
-            labels(HintContext {
-                source_open: false,
-                tree_focused: true,
-                selection: true,
-                ..READING
-            }),
-            ["open source", "recent reviews"]
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn the_focused_pane_decides_the_hints() {
-        assert_eq!(
-            labels(HintContext {
-                tree_focused: true,
-                find_focused: true,
-                selection: true,
-                ..READING
-            }),
-            ["open", "reviewed", "fold"]
-        );
-        assert_eq!(
-            labels(HintContext {
-                find_focused: true,
-                selection: true,
-                ..READING
-            }),
-            ["next", "previous", "close"]
-        );
-        assert_eq!(
-            labels(HintContext {
-                selection: true,
-                ..READING
-            }),
-            ["comment", "copy", "clear"]
-        );
-        assert_eq!(labels(READING), ["next hunk", "files", "comment"]);
-    }
-
-    #[::core::prelude::v1::test]
-    fn no_context_crowds_the_status_text() {
-        for source_open in [false, true] {
-            for tree_focused in [false, true] {
-                for find_focused in [false, true] {
-                    for selection in [false, true] {
-                        let ctx = HintContext {
-                            source_open,
-                            tree_focused,
-                            find_focused,
-                            selection,
-                        };
-                        assert!(footer_hints(ctx).len() <= 3, "{ctx:?}");
-                    }
-                }
-            }
-        }
-    }
-
-    #[::core::prelude::v1::test]
-    fn command_hints_take_their_key_text_from_the_bindings() {
-        for hint in footer_hints(READING) {
-            let Some(command) = hint.command else {
-                continue;
-            };
-            if hint.keys.len() == 1 {
-                assert_eq!(Some(hint.key_text()), crate::commands::shortcut(command));
-            }
-        }
-        let files = &footer_hints(READING)[1];
-        assert_eq!(
-            files.key_text(),
-            format!(
-                "{} {}",
-                crate::commands::shortcut(Command::PreviousFile).expect("bound"),
-                crate::commands::shortcut(Command::NextFile).expect("bound")
-            )
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn hints_without_a_command_are_not_clickable() {
-        assert!(
-            footer_hints(HintContext {
-                tree_focused: true,
-                ..READING
-            })
-            .iter()
-            .all(|h| h.command.is_none())
-        );
     }
 
     fn remote(provider: diffz_core::domain::ProviderId) -> RemoteTarget {

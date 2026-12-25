@@ -1,4 +1,4 @@
-//! The reader's status message. It floats over the diff, so it never moves the layout.
+//! The status message. It floats over the workspace, so it never moves the layout.
 use crate::app::Workbench;
 use crate::design::{SPACE_12, floating_status};
 use gpui_kit::{prelude::*, *};
@@ -28,8 +28,8 @@ impl Workbench {
             return;
         }
         let text = self.footer_status().to_owned();
-        // A failure derived from saved state stays until it is resolved.
-        let lasting = text != self.status;
+        // A failure derived from saved state stays until it is resolved, and a load until it ends.
+        let lasting = text != self.status || self.loading_request.is_some();
         let shown_for = if crate::panels::panel_status(&text) {
             MESSAGE
         } else {
@@ -52,12 +52,12 @@ impl Workbench {
 
     pub(crate) fn status_message(&self) -> Option<&str> {
         let text = self.status_toast.text.as_str();
-        let elsewhere = self.showing_home
-            || self.scoped()
-            || self.progress_feedback()
+        let elsewhere = self.scoped()
+            || (!self.showing_home && self.progress_feedback())
             || (self.panel == crate::app::Panel::None && self.can_retry_saves());
         (self.status_toast.visible
             && !elsewhere
+            && text != crate::app::WELCOME
             && text != "Home synced."
             && !text.starts_with("Snapshot loaded."))
         .then_some(text)

@@ -51,3 +51,29 @@ fn a_status_floats_over_the_diff_without_moving_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(app.read_with(cx, |a, _| a.status_message().is_some()));
 }
+
+#[gpui_kit::test]
+fn home_floats_its_status_and_has_no_bottom_bar(cx: &mut TestAppContext) {
+    let (app, cx) = rooted_workbench(cx);
+    for width in [600., 1200.] {
+        cx.simulate_resize(size(px(width), px(800.)));
+        cx.update(|w, cx| {
+            app.update(cx, |a, cx| {
+                a.showing_home = true;
+                a.status = format!("Refresh failed at {width}.");
+                cx.notify();
+            });
+            w.render_frame(cx);
+            w.render_frame(cx);
+            for id in ["outbox", "themes", "theme"] {
+                let bounds = w.find(id).bounds();
+                assert!(
+                    bounds.bottom() < px(60.) && bounds.right() <= px(width),
+                    "{id}"
+                );
+            }
+        });
+        let status = cx.debug_bounds("reader-status").unwrap();
+        assert!(status.bottom() > px(760.));
+    }
+}

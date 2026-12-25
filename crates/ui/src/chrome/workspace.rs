@@ -540,9 +540,7 @@ impl Workbench {
         } else {
             "Outbox".into()
         };
-        let b = if self.showing_home {
-            bar_button("outbox", label.clone(), self.skin(), Ground::Surface)
-        } else if pending > 0 {
+        let b = if pending > 0 {
             bar_button(
                 "outbox",
                 pending.to_string(),
