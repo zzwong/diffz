@@ -582,7 +582,11 @@ impl Workbench {
         let stats = self.displayed_stats().cloned();
         let icons = tree.icons.clone();
         let icon_color = self.settings.file_icon_color;
-        let scope: SharedString = if let Some(d) = &self.scope.display {
+        // Retire the row's pending path and badge tips before they can
+        // paint over the menu, even when the pointer hasn't moved yet.
+        let scope: SharedString = if self.quick_menu.is_some() {
+            "covered-tree".into()
+        } else if let Some(d) = &self.scope.display {
             format!("scope-tree-{}-{}", d.snapshot.id.0, tree.projection)
         } else {
             format!("tree-{}", tree.projection)

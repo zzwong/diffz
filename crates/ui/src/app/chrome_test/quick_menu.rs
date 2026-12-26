@@ -29,7 +29,13 @@ fn file_menu_targets_the_clicked_file_but_escape_does_not_switch(cx: &mut TestAp
         (first, second)
     });
     let at = cx.debug_bounds("tree-name-1").unwrap().center();
+    cx.simulate_mouse_move(at, None, Default::default());
     right_click(cx, at);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|w, c| w.render_frame(c));
+    assert!(cx.debug_bounds("tooltip-second.rs").is_none());
     cx.update(|w, c| {
         assert!(w.try_find("quick-review").is_some());
         w.press("down", c);
