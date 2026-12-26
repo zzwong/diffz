@@ -102,6 +102,22 @@ pub(crate) struct BylinePress {
     pointer: bool,
 }
 
+/// The room the macOS window controls take at the left of a bar.
+pub(crate) fn traffic_lights(window: &Window) -> Pixels {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() {
+        px(80.)
+    } else {
+        px(0.)
+    }
+}
+
+/// Whether the kit draws window buttons at the right end of the title bar.
+fn draws_window_buttons(window: &Window) -> bool {
+    cfg!(target_os = "windows")
+        || (cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), Decorations::Client { .. }))
+}
+
 fn titlebar_left_inset(is_macos: bool, is_fullscreen: bool) -> Option<f32> {
     (is_macos && is_fullscreen).then_some(0.)
 }
@@ -197,6 +213,9 @@ impl Workbench {
         if !self.showing_home && !self.scoped() {
             return self.reader_bar(window, cx);
         }
+        if !self.scoped() && self.home_raised(window) {
+            return div().into_any_element();
+        }
         let scope = self.scope.display.as_ref();
         let totals = self.displayed_stats().map(|stats| stats.totals);
         let mut titlebar = TitleBar::new();
@@ -277,96 +296,17 @@ impl Workbench {
                                 el.child(line_counts(adds, dels, skin, bar))
                             })
                     } else {
-                        let narrow = window.viewport_size().width < px(720.);
-                        let last_title = self
-                            .active
-                            .as_ref()
-                            .map(|a| crate::home_state::short_title(&a.snapshot.title));
+                        let width = if self.home.rail_visible {
+                            crate::home::rail::RAIL_WIDTH - traffic_lights(window)
+                        } else {
+                            window.viewport_size().width
+                        };
                         div()
                             .absolute()
                             .top_0()
                             .left_0()
-                            .size_full()
-                            .h_flex()
-                            .gap(SPACE_8)
-                            .pr(SPACE_8)
-                            .child(
-                                icon_button(
-                                    "home-rail-toggle",
-                                    IconName::PanelLeft,
-                                    "Toggle Home sidebar",
-                                    skin,
-                                )
-                                .style(ButtonStyle::Quiet)
-                                .on(bar)
-                                .tooltip(tip("Toggle sidebar", Command::Files))
-                                .on_click(
-                                    cx.listener(|a, _, w, c| a.command(Command::Files, w, c)),
-                                ),
-                            )
-                            .when_some(last_title, |d, last| {
-                                d.child(
-                                    bar_button("home-return-reader", last, skin, bar)
-                                        .icon(AppIcon::ArrowLeft)
-                                        .max_width(px(if narrow { 140. } else { 260. }))
-                                        .a11y_label("Return to active review")
-                                        .tooltip("Return to active review")
-                                        .on_click(cx.listener(|a, _, _, c| a.return_to_reader(c))),
-                                )
-                            })
-                            .child(div().flex_1())
-                            .child(
-                                bar_button("open", "Open", skin, bar)
-                                    .tooltip(tip("Open source", Command::Open))
-                                    .on_click(
-                                        cx.listener(|a, _, w, c| a.command(Command::Open, w, c)),
-                                    ),
-                            )
-                            .child(
-                                bar_button(
-                                    "home-refresh",
-                                    if self.home.refreshing {
-                                        "Refreshing…"
-                                    } else {
-                                        "Refresh"
-                                    },
-                                    skin,
-                                    bar,
-                                )
-                                .icon(IconName::RotateCw)
-                                .tooltip(tip("Refresh Home", Command::Refresh))
-                                .on_click(
-                                    cx.listener(|a, _, w, c| a.command(Command::Refresh, w, c)),
-                                ),
-                            )
-                            .child(self.outbox_button(cx))
-                            .child(self.tool(
-                                "themes",
-                                IconName::Palette,
-                                "Appearance…",
-                                Command::Themes,
-                                cx,
-                            ))
-                            .when(!narrow, |d| {
-                                d.child(self.tool(
-                                    "commands",
-                                    IconName::Command,
-                                    "Command palette",
-                                    Command::Palette,
-                                    cx,
-                                ))
-                            })
-                            .child(self.tool(
-                                "theme",
-                                if self.dark {
-                                    IconName::Sun
-                                } else {
-                                    IconName::Moon
-                                },
-                                "Toggle appearance",
-                                Command::Theme,
-                                cx,
-                            ))
+                            .h_full()
+                            .child(self.home_actions(width, cx))
                     }),
             )
             .into_any_element()

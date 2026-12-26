@@ -11,7 +11,7 @@ use gpui_kit::{prelude::*, *};
 
 /// The rail's width. It holds the longest repository name Home shows without crowding the
 /// list beside it.
-const RAIL_WIDTH: Pixels = px(256.);
+pub(crate) const RAIL_WIDTH: Pixels = px(256.);
 
 /// A group's label with its count in a Caption, and its actions at the end.
 fn group_header(
@@ -53,7 +53,8 @@ fn health_status(status: ToolStatus) -> Status {
 }
 
 impl Workbench {
-    pub(crate) fn home_rail(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The sidebar, under `bar` when it reaches the top of the window.
+    pub(crate) fn home_rail(&self, bar: Option<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin().reader_rail();
         let ground = Ground::Surface;
         let (inbox_total, needs_count, mine_count) =
@@ -103,6 +104,18 @@ impl Workbench {
             .flex_col()
             .p(SPACE_8)
             .gap(SPACE_2)
+            .when_some(self.active.as_ref(), |d, active| {
+                let title = crate::home_state::short_title(&active.snapshot.title);
+                d.child(
+                    list_row("home-return-reader", title, skin)
+                        .leading(
+                            Icon::new(crate::icons::AppIcon::ArrowLeft)
+                                .size(crate::design::ICON_SIZE),
+                        )
+                        .tooltip("Return to active review")
+                        .on_click(cx.listener(|a, _, _, c| a.return_to_reader(c))),
+                )
+            })
             .child(nav_row(
                 "home-nav-inbox",
                 "Inbox",
@@ -432,6 +445,7 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
+            .children(bar)
             .child(nav)
             .child(scroll_col)
             .when(unhealthy, |d| d.child(health_box))

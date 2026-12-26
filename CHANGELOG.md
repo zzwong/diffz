@@ -7,6 +7,17 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Home's buttons sit above its sidebar, as they do in a review, and its content
+  starts at the top of the window with the same gap on every side. **Refresh** is
+  beside the search field, and the open review is the first row in the sidebar.
+
+### Fixed
+
+- The **Briefing** panel no longer shows a square corner outside the rounded
+  frame, and floats inside that frame in narrow windows.
+
 ## [0.7.0] - 2026-12-25
 
 ### Added
