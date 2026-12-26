@@ -95,6 +95,85 @@ fn tab_in_both_directions_and_escape_reveal_the_named_opener(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn still_zoom_follows_the_pair_and_resets_on_close(cx: &mut TestAppContext) {
+    use gpui_kit::{PinchEvent, ScrollDelta, ScrollEvent, point};
+    let blobs = Arc::new(Blobs::default());
+    let (view, mut cx) = narrow_with_blobs(cx, "first", &names("shot", 1), blobs.clone());
+    cx.simulate_keystrokes("tab");
+    enter(&mut cx);
+    let level = |cx: &mut VisualTestContext| {
+        cx.update(|w, c| {
+            w.render_frame(c);
+            assert!(w.magnification().is_identity());
+            w.try_find("zoom-level")
+                .map(|el| el.label().unwrap().to_owned())
+        })
+    };
+    assert_eq!(level(&mut cx), None);
+    cx.simulate_event(PinchEvent {
+        delta: 1.,
+        ..Default::default()
+    });
+    assert_eq!(level(&mut cx), None, "pinch outside the picture");
+    let position = cx.update(|w, _| w.find("viewer-image").bounds().center());
+    cx.simulate_event(PinchEvent {
+        position,
+        delta: 1.,
+        ..Default::default()
+    });
+    assert_eq!(level(&mut cx).as_deref(), Some("2.0× fit"));
+    cx.simulate_keystrokes("shift-right");
+    cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)).0, Side::Left));
+    cx.simulate_keystrokes("right");
+    assert_eq!(level(&mut cx).as_deref(), Some("2.0× fit"));
+    cx.update(|_, c| assert_eq!(viewer_sides(view.read(c)).0, Side::Right));
+    cx.simulate_keystrokes("0");
+    assert_eq!(level(&mut cx), None);
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., 9.)),
+        ..Default::default()
+    });
+    assert_eq!(level(&mut cx).as_deref(), Some("2.0× fit"));
+    cx.simulate_keystrokes("escape");
+    paint_cards(&mut cx);
+    cx.update(|w, c| assert!(view.read(c).media.before_focus.is_focused(w)));
+    enter(&mut cx);
+    assert_eq!(level(&mut cx), None);
+    cx.update(|w, c| w.click("zoom-in", c));
+    assert_eq!(level(&mut cx).as_deref(), Some("2.0× fit"));
+    cx.update(|w, c| w.click("zoom-fit", c));
+    assert_eq!(level(&mut cx), None);
+    assert_eq!(blobs.reads.lock().unwrap().len(), 2);
+}
+
+#[gpui_kit::test]
+fn still_zoom_keeps_keyboard_focus_when_a_button_reaches_its_limit(cx: &mut TestAppContext) {
+    let (view, mut cx) = narrow(cx);
+    cx.simulate_keystrokes("tab");
+    enter(&mut cx);
+    cx.update(|w, c| {
+        w.render_frame(c);
+        w.press("tab", c); // Close
+        w.press("tab", c); // Fit
+        let fit = w.focused(c).unwrap();
+        w.press("tab", c);
+        for _ in 0..5 {
+            w.press("enter", c);
+        }
+        assert_eq!(w.find("zoom-level").label(), Some("32.0× fit"));
+        assert!(fit.is_focused(w));
+        w.press("shift-tab", c);
+        w.press("enter", c);
+        assert_eq!(w.find("zoom-level").label(), Some("16.0× fit"));
+        w.press("0", c);
+        assert!(fit.is_focused(w));
+        w.press("escape", c);
+        assert!(view.read(c).media.before_focus.is_focused(w));
+    });
+}
+
+#[gpui_kit::test]
 fn resizing_reveals_after_without_another_key_but_wheel_scroll_wins(cx: &mut TestAppContext) {
     use gpui_kit::{ScrollDelta, ScrollEvent, point};
     let (view, mut cx) = narrow_with(cx, "tall full size", 1);

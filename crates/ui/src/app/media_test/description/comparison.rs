@@ -44,9 +44,11 @@ fn description_notes_qualify_the_opener_and_viewer_without_enabling_playback(
             assert_eq!(card.bounds().intersect(&caption.bounds()), caption.bounds());
             w.press("enter", cx);
             w.render_frame(cx);
-            for key in ["right", "space", ".", "r"] {
+            for key in ["right", "space", ".", "r", "="] {
                 w.press(key, cx);
             }
+            w.render_frame(cx);
+            assert_eq!(w.find("zoom-level").label(), Some("2.0× fit"));
             let label = w.find("viewer-image").label().unwrap().to_owned();
             assert!(
                 label.contains(dimensions) && label.contains(note),

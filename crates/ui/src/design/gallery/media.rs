@@ -493,7 +493,7 @@ impl Gallery {
             }
             "left" if comparison => g.viewer = Some((pair, MediaSide::Before)),
             "right" if comparison => g.viewer = Some((pair, MediaSide::After)),
-            "enter" => {
+            "enter" if g.viewer_focus.is_focused(window) => {
                 g.viewer = None;
                 if let Some(to) = g.viewer_return.clone() {
                     to.focus(window, cx);
@@ -501,6 +501,12 @@ impl Gallery {
             }
             _ => {}
         });
+        let configure = |overlay: Overlay| {
+            overlay
+                .focus(&self.viewer_focus)
+                .return_focus(self.viewer_return.clone())
+                .on_dismiss(move |window, cx| close((), window, cx))
+        };
         let overlay = if pair == Pair::Video {
             let act = Self::act(cx, |g, a, _, _| g.video_sample(a));
             let frame = (self.video_time / 250).min(16) + 1;
@@ -514,58 +520,50 @@ impl Gallery {
                 duration: 4250,
                 requested: None,
             };
-            video_overlay(
-                path,
-                2,
-                image_fill(picture.image.clone(), picture.preview, skin, None),
-                skin,
-                window,
+            configure(
+                video_overlay(
+                    path,
+                    2,
+                    image_fill(picture.image.clone(), picture.preview, skin, None),
+                    skin,
+                    window,
+                )
+                .footer(controls.draw(&self.video_controls, skin, act)),
             )
-            .footer(controls.draw(&self.video_controls, skin, act))
+            .into_any_element()
         } else if pair == Pair::Evidence {
-            picture_pair_overlay(
+            configure(picture_pair_overlay(
                 [
                     ("Settings", Ok(pictures[0].description_preview())),
                     ("Settings", Ok(pictures[1].description_preview())),
                 ],
                 skin,
-            )
+            ))
+            .into_any_element()
         } else if pair == Pair::Description {
-            picture_overlay(path, picture.description_preview(), skin)
+            picture_overlay(path, picture.description_preview(), skin, configure).into_any_element()
         } else {
             let hints: &[(&str, &str)] = if comparison {
                 &[("← →", "Before or after"), ("Esc", "Close")]
             } else {
                 &[("Esc", "Close")]
             };
-            media_overlay("gallery-viewer", path, side, picture.note(), skin, window)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .p(SPACE_12)
-                        .rounded(RADIUS_MD)
-                        .bg(skin.ground(Ground::Base))
-                        .border_1()
-                        .border_color(skin.border)
-                        .child(image_fill(
-                            picture.image.clone(),
-                            picture.preview,
-                            skin,
-                            None,
-                        )),
-                )
-                .footer(key_hints_without_enter(
-                    "gallery-viewer-keys",
-                    hints,
+            StillViewer {
+                overlay: configure(media_overlay(
+                    "gallery-viewer",
+                    path,
+                    side,
+                    picture.note(),
                     skin,
-                    Ground::Raised,
-                ))
-        }
-        .focus(&self.viewer_focus)
-        .return_focus(self.viewer_return.clone())
-        .on_dismiss(move |window, cx| close((), window, cx));
+                    window,
+                )),
+                label: path.to_owned(),
+                surface: image_fill(picture.image.clone(), picture.preview, skin, None),
+                footer: key_hints_without_enter("gallery-viewer-keys", hints, skin, Ground::Raised)
+                    .into_any_element(),
+            }
+            .into_any_element()
+        };
         // The overlay keeps focus inside its card, so the keys bubble up through here. The
         // wrapper covers the window because the overlay sizes itself from its parent.
         div()

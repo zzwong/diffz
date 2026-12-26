@@ -577,6 +577,16 @@ state directory and opens no review.
   these payloads to 2 MiB plus 2 KiB per reduction. This excludes the file,
   rolling inflate and filter buffers, preview pixels and allocator overhead.
 
+- `media/zoom.rs`: `StillViewer` starts at Fit. Use the wheel or pinch over
+  the picture to zoom toward the pointer. The minus and plus buttons and
+  `-` and `+` keys zoom about the centre. Drag or use Shift with the arrow
+  keys to pan. Fit or `0` recentres the picture. Zoom goes up to 32 times
+  the fitted size, using only the decoded preview, even for Reduced images.
+  Left and Right switch between file sides, keeping the view when the
+  previews have the same dimensions. Closing the viewer resets the view.
+  A single picture in Description, Evidence or an artifact uses the same
+  controls. Side-by-side Evidence pairs and playback keep their fitted view.
+
 - `playback.rs`: the local changed-file viewer keeps Play or Pause, Next
   Frame and Restart in its fixed footer. The first button is Neutral, the
   others Quiet, and the frame label uses Caption in Muted on Raised. Tab
