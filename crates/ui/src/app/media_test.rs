@@ -1951,6 +1951,15 @@ fn a_load_action_cannot_be_pressed_under_a_panel(cx: &mut TestAppContext) {
         window.render_frame(cx);
     });
     assert!(visual.debug_bounds("load-images").is_none());
+    visual.simulate_resize(size(px(640.), px(560.)));
+    visual.update(|w, cx| w.render_frame(cx));
+    let hint = visual.debug_bounds("image-room").unwrap();
+    assert!(
+        hint.size.width >= px(48.),
+        "Leave room for whole words: {hint:?}"
+    );
+    assert!(visual.debug_bounds("load-images").is_none());
+    visual.simulate_resize(size(px(900.), px(620.)));
     visual.simulate_keystrokes("enter");
     visual.simulate_event(gpui_kit::KeyUpEvent {
         keystroke: gpui_kit::Keystroke::parse("enter").unwrap(),

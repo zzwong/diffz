@@ -176,12 +176,16 @@ impl Workbench {
                 self.media.interrupt_file_press();
                 return Some(
                     consent
-                        .child(note(
-                            "image-room",
-                            "Close a panel to load images.",
-                            skin,
-                            Ground::Base,
-                        ))
+                        .px(SPACE_8)
+                        .child(
+                            note(
+                                "image-room",
+                                "Close a panel to load images.",
+                                skin,
+                                Ground::Base,
+                            )
+                            .debug_selector(|| "image-room".into()),
+                        )
                         .into_any_element(),
                 );
             }
