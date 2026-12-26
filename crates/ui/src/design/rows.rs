@@ -233,6 +233,17 @@ impl ListRow {
         self
     }
 
+    pub(crate) fn lens_summary(self, summary: impl Into<SharedString>) -> Self {
+        let summary = summary.into();
+        if summary.is_empty() {
+            self
+        } else if summary.chars().count() > 24 {
+            self.wrapped_detail(summary)
+        } else {
+            self.tail(summary)
+        }
+    }
+
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into());
         self

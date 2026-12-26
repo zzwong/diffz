@@ -178,7 +178,7 @@ impl Workbench {
     fn allow_byline_tip(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
             && self.panel == Panel::None
-            && !self.context_menu
+            && !self.menu_open()
             && !self.byline_press.enter
             && !self.byline_press.space
             && !self.byline_press.pointer
@@ -745,8 +745,8 @@ impl Workbench {
             )
             .when(reader, |d| {
                 d.child(self.tool(
-                    "more",
-                    IconName::Ellipsis,
+                    "commands",
+                    IconName::Command,
                     "Command palette",
                     Command::Palette,
                     cx,

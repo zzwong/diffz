@@ -1288,9 +1288,35 @@ fn permissions_rows_carry_structured_access_facts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn inline_lenses_close_from_the_header_or_escape_and_restore_the_diff(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    visual.simulate_resize(size(px(640.), px(560.)));
+    ui_update(visual, &workbench, |a, w, c| {
+        a.install(review("lib.rs"), vec![], c);
+        a.show_lenses(w, c);
+    });
+    for keyboard in [true, false] {
+        visual.update(|w, c| {
+            workbench.update(c, |a, c| a.show_lenses(w, c));
+            w.render_frame(c);
+            assert!(workbench.read(c).inline_lenses(w));
+            if keyboard {
+                w.press("escape", c);
+            } else {
+                w.click("close-lenses", c);
+            }
+            w.render_frame(c);
+            let app = workbench.read(c);
+            assert!(!app.inspector_visible && app.diff_focus.is_focused(w));
+        });
+    }
+}
+
+#[gpui_kit::test]
 fn an_api_single_error_row_is_not_hidden(cx: &mut TestAppContext) {
     let (workbench, visual) = rooted_ui(cx);
-    let error = "lib.rs: malformed Rust syntax";
+    let error =
+        "lib.rs: malformed Rust syntax. The selected revision could not be compared with its base.";
     ui_update(visual, &workbench, |app, window, cx| {
         app.registry = Arc::new(Registry::default());
         let opened = review("lib.rs");
@@ -1309,6 +1335,10 @@ fn an_api_single_error_row_is_not_hidden(cx: &mut TestAppContext) {
     let texts = ui_texts(visual, &workbench);
     let count = texts.iter().filter(|text| *text == error).count();
     assert!(count >= 2, "error row was hidden: {texts:?}");
+    visual.update(|w, _| {
+        let result = w.find(("lens-result", 0usize)).bounds();
+        assert!(result.size.height > crate::design::ROW_HEIGHT_TWO_LINE);
+    });
 }
 
 #[gpui_kit::test]
@@ -2292,6 +2322,12 @@ diff --git a/src/plain.rs b/src/plain.rs
         app.choose_kind(crate::review_panels::ContextKind::Lenses, window, cx);
         app.navigate_lens("settings", cx);
         assert!(app.lenses.generated_paths_input.is_some());
+    });
+    visual.update(|w, _| {
+        assert!(
+            w.find("overview-permissions").bounds().size.height
+                > crate::design::ROW_HEIGHT_TWO_LINE
+        );
     });
     assert_eq!(lens.0.load(Ordering::Relaxed), 1);
     ui_update(visual, &workbench, |app, window, cx| {
@@ -3958,6 +3994,54 @@ fn api_detail_renders_inline_signature_token_diff(cx: &mut TestAppContext) {
                 );
             }
         }
+    });
+}
+
+#[cfg(feature = "syntax")]
+#[gpui_kit::test]
+fn added_api_wraps_a_whole_signature_above_one_row_of_actions(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let first = "pub fn first(path: &str, options: Options, mode: AccessMode) -> bool { true }";
+    let second = "pub fn second() {}";
+    let patch = hunk_patch(
+        "src/lib.rs",
+        1,
+        &[&format!("+{first}"), &format!("+{second}")],
+    );
+    let changes = diffz_core::lens::model::compare(
+        diffz_core::lens::api::extract("").unwrap(),
+        diffz_core::lens::api::extract(&format!("{first}\n{second}\n")).unwrap(),
+    )
+    .unwrap();
+    ui_update(visual, &workbench, |app, window, cx| {
+        let opened = opened_patch("api-added", &patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        app.preferred_widths.overview = 280.;
+        app.lenses.comparisons.push(Comparison {
+            lens: "api".into(),
+            file,
+            result: Ok(changes),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("api", cx);
+    });
+    visual.update(|w, c| {
+        let signature = w.find("api-new-signature").bounds();
+        assert!(signature.size.height > px(20.));
+        let y = w.find("Previous").bounds().top();
+        assert_eq!(
+            w.find("lens-comment").bounds().size.width,
+            crate::design::CONTROL_HEIGHT
+        );
+        for id in ["Next", "lens-comment", "lens-open"] {
+            assert_eq!(w.find(id).bounds().top(), y);
+        }
+        w.click("Previous", c);
+        assert_eq!(workbench.read(c).lenses.selected, 1);
+        w.render_frame(c);
+        w.click("Next", c);
+        assert_eq!(workbench.read(c).lenses.selected, 0);
     });
 }
 

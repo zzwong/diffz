@@ -331,6 +331,16 @@ fn scoped_gutter_selects_only_the_comparison_and_everything_restores_the_plus(
     };
     keys(cx, "s down enter down down enter enter");
     let plus = gutter(cx);
+    let source = plus + point(px(20.), px(0.));
+    cx.simulate_mouse_down(source, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(source, MouseButton::Right, Default::default());
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert!(w.try_find("quick-copy").is_some());
+        assert!(w.try_find("quick-comment").is_none());
+        w.press("escape", c);
+        assert!(app.read(c).scoped() && app.read(c).quick_menu.is_none());
+    });
     cx.simulate_click(plus, Default::default());
     cx.update(|_, c| {
         let a = app.read(c);

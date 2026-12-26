@@ -98,7 +98,7 @@ impl Workbench {
             && self.panel == Panel::None
             && self.media.viewer.is_none()
             && !self.showing_home
-            && !self.context_menu
+            && !self.menu_open()
             && !self.files_peek.shown()
     }
 
@@ -658,7 +658,7 @@ impl Workbench {
     pub(crate) fn diff_pane_width(&self, window: &Window) -> Pixels {
         if let Some(display) = &self.scope.display {
             let files = if display.files {
-                crate::app::scope::FILES_WIDTH
+                crate::app::scope::files_width(window)
             } else {
                 0.
             };

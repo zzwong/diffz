@@ -13,7 +13,10 @@ mod command_handlers;
 mod file_panel;
 mod files_peek;
 mod inline;
+mod quick_menu;
 mod render;
+
+pub(crate) use quick_menu::QuickMenu;
 
 pub use files_peek::FilesPeek;
 pub(crate) use inline::InlineFocus;
@@ -553,16 +556,24 @@ impl Workbench {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    if this.scoped() {
+                    if !this.can_open_quick_menu() {
                         return;
                     }
-                    let Some(v) = &this.viewport else {
+                    let Some(v) = this.displayed_viewport() else {
                         return;
                     };
                     let mut v = v.borrow_mut();
+                    // Keep the line-number shortcut for copying a source link.
                     let Some(point) = v.line_number_hit(event.position, window) else {
+                        if let Some(point) = v.hit(event.position) {
+                            drop(v);
+                            this.source_menu(point, event.position, window, cx);
+                        }
                         return;
                     };
+                    if this.scoped() {
+                        return;
+                    }
                     let rules = v
                         .snapshot
                         .remote

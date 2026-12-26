@@ -31,6 +31,12 @@ impl Workbench {
         v.borrow_mut().set_fold_info(whole, &hunks);
     }
     pub fn command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_menu.is_some() {
+            if command == Command::Cancel {
+                self.dismiss_quick_menu(window, cx);
+            }
+            return;
+        }
         self.sync_cleared_folds();
         if self.panel == Panel::Scope
             || (self.scoped() && self.panel != Panel::None && command == Command::Cancel)
@@ -553,8 +559,6 @@ impl Workbench {
             None => (&self.search_hits, &mut self.search_index),
         };
         if hits.is_empty() {
-            self.reader_status("The loaded patch context contains no matches.".into());
-            cx.notify();
             return;
         }
         *index = if *index >= hits.len() {

@@ -1,3 +1,4 @@
+mod quick_menu;
 mod widths;
 use super::{
     Panel, Workbench,
@@ -501,6 +502,129 @@ fn the_reader_keeps_file_actions_in_the_toolbar_and_progress_in_the_tree(cx: &mu
             }
         }
     }
+}
+
+#[gpui_kit::test]
+fn filter_keys_use_live_files_and_right_never_steps_to_a_sibling(cx: &mut TestAppContext) {
+    let (app, cx) = rooted_workbench(cx);
+    let second = cx.update(|w, c| {
+        let mut source = opened("src/first.rs", "first");
+        let other = opened("src/second.rs", "second");
+        let second = other.snapshot.patch.files[0].id.clone();
+        source
+            .snapshot
+            .patch
+            .files
+            .extend(other.snapshot.patch.files);
+        app.update(c, |a, c| {
+            a.install(source, vec![], c);
+            a.browser.focus.focus(w, c);
+        });
+        w.render_frame(c);
+        second
+    });
+    cx.simulate_keystrokes("home right right");
+    cx.update(|w, c| {
+        assert_eq!(app.read(c).browser.cursor, 1);
+        w.click("search-files", c);
+    });
+    cx.simulate_input("src");
+    for (key, cursor) in [("up", 2), ("down", 1)] {
+        cx.simulate_keystrokes(key);
+        cx.update(|w, c| {
+            let a = app.read(c);
+            assert!(a.browser.focus.is_focused(w));
+            assert_eq!(a.browser.cursor, cursor);
+            a.filter_input.read(c).focus_handle(c).focus(w, c);
+        });
+    }
+    cx.simulate_input("/second.rsx");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.browser.rows.is_empty());
+        assert!(a.filter_input.read(c).focus_handle(c).is_focused(w));
+    });
+    cx.simulate_keystrokes("backspace enter");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.diff_focus.is_focused(w));
+        assert_eq!(a.viewport.as_ref().unwrap().borrow().file, second);
+    });
+}
+
+#[gpui_kit::test]
+fn narrow_files_leave_room_for_source_and_keep_one_palette_opener(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    cx.update(|w, c| {
+        view.update(c, |a, c| {
+            a.install(opened("example.rs", "value"), vec![], c);
+            a.files_visible = true;
+        });
+        w.render_frame(c);
+        assert_eq!(view.read(c).files_width, 213.);
+        assert_eq!(super::scope::files_width(w), 213.);
+        assert!(view.read(c).diff_pane_width(w) > px(400.));
+        assert!(w.try_find("more").is_none());
+        assert!(w.find("commands").bounds().left() > px(213.));
+        assert!(w.find("switch-review").bounds().right() < px(213.));
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(view.read(c).files_width, 282.);
+        view.update(c, |a, c| a.command(Command::Files, w, c));
+        w.render_frame(c);
+        assert!(w.find("commands").bounds().left() > px(282.));
+        w.click("commands", c);
+        assert!(view.read(c).panel == Panel::Palette);
+    });
+}
+
+#[gpui_kit::test]
+fn find_keeps_typing_in_the_query_and_never_leaves_a_no_match_toast(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    cx.update(|w, c| {
+        view.update(c, |a, c| {
+            a.install(opened("example.rs", "value value"), vec![], c);
+            a.command(Command::Find, w, c);
+        });
+        w.render_frame(c);
+    });
+    for id in ["prev-match", "next-match"] {
+        assert_eq!(
+            cx.debug_bounds(id).unwrap().size.width,
+            crate::design::CONTROL_HEIGHT
+        );
+    }
+    cx.simulate_input("val");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        assert_eq!(view.read(c).search_index, 0);
+        assert!(
+            view.read(c)
+                .find_input
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)
+        );
+        w.click("prev-match", c);
+        assert_eq!(view.read(c).search_index, 1);
+        w.click("next-match", c);
+        assert_eq!(view.read(c).search_index, 0);
+    });
+    cx.simulate_input("xyz");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let a = view.read(c);
+        assert_eq!(a.find_input.read(c).value().as_ref(), "valxyz");
+        assert!(a.search_hits.is_empty());
+        assert!(!a.status.contains("no matches"));
+        assert!(a.find_input.read(c).focus_handle(c).is_focused(w));
+    });
 }
 
 #[gpui_kit::test]

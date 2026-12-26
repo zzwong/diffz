@@ -58,8 +58,6 @@ impl Workbench {
         };
         let width = f32::from(window.viewport_size().width) - rail - inset - native;
         let (toolbar, height) = self.toolbar(width, cx);
-        // Keep Appearance ahead of shortcuts that duplicate the repository
-        // selector and the command palette at the other end of the toolbar.
         let actions = div()
             .h_flex()
             .h(BAR_HEIGHT)
@@ -81,7 +79,7 @@ impl Workbench {
                         ))
                     })
                     .child(div().flex_1())
-                    .when(rail >= 246., |d| {
+                    .when(rail >= 212., |d| {
                         d.child(self.tool(
                             "switch-review",
                             IconName::Clock,
@@ -96,15 +94,6 @@ impl Workbench {
                             IconName::Palette,
                             "Appearance…",
                             Command::Themes,
-                            cx,
-                        ))
-                    })
-                    .when(rail >= 212., |d| {
-                        d.child(self.tool(
-                            "commands",
-                            IconName::Command,
-                            "Command palette",
-                            Command::Palette,
                             cx,
                         ))
                     })
