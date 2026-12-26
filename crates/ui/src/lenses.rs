@@ -206,6 +206,17 @@ pub(crate) struct Row {
     pub(crate) error: bool,
 }
 impl Row {
+    fn result_row(&self, index: usize, skin: Skin) -> crate::design::ListRow {
+        let row = list_row(("lens-result", index), self.title.clone(), skin);
+        let row = if self.error {
+            row.wrapped_detail(self.detail.clone())
+        } else {
+            row.detail(self.detail.clone())
+        };
+        row.when(self.path, |r| r.path())
+            .when_some(self.tooltip.clone(), |r, tip| r.tooltip(tip))
+    }
+
     fn key(&self) -> RowKey {
         (self.file.clone(), self.range, self.title.clone())
     }
@@ -1432,10 +1443,11 @@ impl Workbench {
                 let enabled = self.enabled(k);
                 let mut row = list_row(format!("overview-{k}"), name, skin);
                 if settings {
-                    row =
-                        row.detail(note)
-                            .checked(enabled)
-                            .tail(if enabled { "On" } else { "Off" });
+                    row = row.wrapped_detail(note).checked(enabled).tail(if enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    });
                 } else if let Some(summary) = self.summary(k) {
                     let (title, detail) = self.lens_finding(k, summary);
                     row = list_row(format!("overview-{k}"), title, skin)
@@ -1446,15 +1458,23 @@ impl Workbench {
                     continue;
                 }
                 found = true;
-                content = content.child(row.on_click(cx.listener(move |a, _, _, cx| {
-                    if settings {
-                        a.toggle_lens(k, cx)
-                    } else {
-                        a.navigate_lens(k, cx)
-                    }
-                })));
+                content = content.child(crate::design::reveal_row(
+                    format!("lens-choice-{k}"),
+                    &self.lenses.content_scroll,
+                    row.on_click(cx.listener(move |a, _, _, cx| {
+                        if settings {
+                            a.toggle_lens(k, cx)
+                        } else {
+                            a.navigate_lens(k, cx)
+                        }
+                    })),
+                ));
                 if settings && k == "noise" {
-                    content = content.child(self.generated_paths_editor(skin, cx));
+                    content = content.child(crate::design::reveal_row(
+                        "lens-path-editor",
+                        &self.lenses.content_scroll,
+                        self.generated_paths_editor(skin, cx),
+                    ));
                 }
             }
             if !found {
@@ -2048,15 +2068,7 @@ impl Workbench {
                             let Some(row) = rows.get(i) else {
                                 return div().into_any_element();
                             };
-                            let mut el = list_row(("lens-result", i), row.title.clone(), skin)
-                                .detail(row.detail.clone())
-                                .selected_in(i == selected, &focus);
-                            if row.path {
-                                el = el.path();
-                            }
-                            if let Some(tooltip) = row.tooltip.clone() {
-                                el = el.tooltip(tooltip);
-                            }
+                            let el = row.result_row(i, skin).selected_in(i == selected, &focus);
                             div()
                                 .w_full()
                                 .child(el.on_click(move |_, _, cx| {
@@ -2078,15 +2090,9 @@ impl Workbench {
                         .overflow_y_scroll()
                         .track_scroll(&self.lenses.small_scroll);
                     for (i, row) in rows.into_iter().enumerate() {
-                        let mut el = list_row(("lens-result", i), row.title, skin)
-                            .detail(row.detail)
+                        let el = row
+                            .result_row(i, skin)
                             .selected_in(selected == i, &content_focus);
-                        if row.path {
-                            el = el.path();
-                        }
-                        if let Some(tooltip) = row.tooltip {
-                            el = el.tooltip(tooltip);
-                        }
                         list_body = list_body.child(el.on_click(
                             cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
                         ));
@@ -2098,9 +2104,22 @@ impl Workbench {
                 }
             }
         }
+        if compact {
+            head = head.child(
+                icon_button("close-lenses", IconName::Close, "Close Lenses", skin)
+                    .style(ButtonStyle::Quiet)
+                    .tooltip(crate::commands::tip("Close Lenses", Command::Inspector))
+                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Inspector, w, c))),
+            );
+        }
         div()
             .v_flex()
             .debug_selector(|| "lens-body".into())
+            .id("lens-body")
+            .when(compact, |d| {
+                d.track_focus(&self.overview_focus)
+                    .on_hover(cx.listener(|a, hovered: &bool, _, _| a.overview_hovered = *hovered))
+            })
             .when(compact || self.wide_lens(), |d| {
                 d.h(px(320.)).max_h(relative(0.55)).border_b_1()
             })

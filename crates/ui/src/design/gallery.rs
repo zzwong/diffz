@@ -505,6 +505,22 @@ fn sample_list(skin: Skin, rows: impl IntoIterator<Item = impl IntoElement>) -> 
 }
 
 impl Gallery {
+    fn live_block(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        count: Option<String>,
+        skin: Skin,
+        rows: Vec<Div>,
+    ) -> Div {
+        let rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| div().child(reveal_row((id, index), &self.scroll, row)))
+            .collect();
+        block(id, title, count, skin, rows)
+    }
+
     fn controls(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let on = Ground::Raised;
@@ -528,7 +544,7 @@ impl Gallery {
         let reason_to_status = Self::act(cx, |g, reason: Option<SharedString>, _, _| {
             g.reason = reason;
         });
-        let buttons = block(
+        let buttons = self.live_block(
             "buttons",
             "Button",
             Some("5 styles".into()),
@@ -681,7 +697,7 @@ impl Gallery {
                 Segment::new("Resolved"),
             ]
         };
-        let segments = block(
+        let segments = self.live_block(
             "segmented",
             "Segmented",
             None,
@@ -726,7 +742,7 @@ impl Gallery {
         );
 
         let flip = Self::act(cx, |g, on: bool, _, _| g.switch_on = on);
-        let toggles = block(
+        let toggles = self.live_block(
             "toggle",
             "Toggle",
             None,
@@ -772,7 +788,7 @@ impl Gallery {
             ],
         );
 
-        let keys = block(
+        let keys = self.live_block(
             "keys",
             "Keycap and key hints",
             None,
@@ -917,7 +933,7 @@ impl Gallery {
             )],
         );
 
-        let fields = block(
+        let fields = self.live_block(
             "fields",
             "Field",
             None,
@@ -956,7 +972,7 @@ impl Gallery {
             ],
         );
 
-        let areas = block(
+        let areas = self.live_block(
             "text-area",
             "Text area and pane",
             None,
@@ -1010,7 +1026,7 @@ impl Gallery {
         let pick_size = Self::act(cx, |g, (columns, rows): (usize, usize), _, _| {
             g.grid_size = (columns, rows)
         });
-        let grids = block(
+        let grids = self.live_block(
             "size-grid",
             "Size grid and number field",
             None,
@@ -1046,7 +1062,7 @@ impl Gallery {
         );
 
         let open = Self::act(cx, |g, open: bool, _, _| g.expanded = open);
-        let disclosures = block(
+        let disclosures = self.live_block(
             "disclosure",
             "Disclosure",
             None,
@@ -1407,10 +1423,10 @@ impl Gallery {
         );
         let mut list = states;
         list.push(live);
-        let rows = block("list-row", "List row", None, skin, list);
+        let rows = self.live_block("list-row", "List row", None, skin, list);
 
         let flip = Self::act(cx, |g, on: bool, _, _| g.switch_on = on);
-        let containers = block(
+        let containers = self.live_block(
             "containers",
             "Section label, section heading, card and row",
             None,
@@ -1693,7 +1709,7 @@ impl Gallery {
         let lrow = |id: &'static str, title: &'static str| {
             list_row(id, title, skin).on(on).on_click(|_, _, _| {})
         };
-        let overview = block(
+        let overview = self.live_block(
             "lens-overview",
             "Lens overview",
             None,
@@ -1767,7 +1783,7 @@ impl Gallery {
                 ),
             ],
         );
-        let manage = block(
+        let manage = self.live_block(
             "lens-manage",
             "Manage Lenses",
             None,
@@ -1781,13 +1797,13 @@ impl Gallery {
                         skin,
                         [
                             lrow("lens-settings-permissions", "Permissions")
-                                .detail(
+                                .wrapped_detail(
                                     "Only changed lines are checked. Repository settings may restrict access.",
                                 )
                                 .checked(true)
                                 .tail("On"),
                             lrow("lens-settings-noise", "Noise")
-                                .detail(
+                                .wrapped_detail(
                                     "Generated files, lockfiles and whitespace changes. Text rules can miss meaningful spacing.",
                                 )
                                 .checked(false)
@@ -1867,7 +1883,7 @@ impl Gallery {
                     ),
             )],
         );
-        let unavailable = block(
+        let unavailable = self.live_block(
             "lens-unavailable",
             "Unavailable comparison",
             None,
@@ -1913,7 +1929,7 @@ impl Gallery {
         );
         let signature =
             "pub fn open_with_options(path: &Path, options: OpenOptions) -> Result<File, Error>";
-        let api = block(
+        let api = self.live_block(
             "lens-api",
             "Public API",
             None,
@@ -2090,7 +2106,7 @@ impl Gallery {
             g.panel_kind = 0;
             g.title_button.focus(window, cx);
         });
-        let headers = block(
+        let headers = self.live_block(
             "panel-header",
             "Panel header",
             None,
@@ -2233,7 +2249,7 @@ impl Gallery {
         let open_menu = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Inline, window, cx)
         });
-        let overlays = block(
+        let overlays = self.live_block(
             "overlay",
             "Overlay and menu",
             None,
@@ -2292,7 +2308,7 @@ impl Gallery {
             ],
         );
 
-        let notices = block(
+        let notices = self.live_block(
             "notices",
             "Notice and empty",
             None,
@@ -2351,7 +2367,7 @@ impl Gallery {
                 ),
             ],
         );
-        let tooltips = block(
+        let tooltips = self.live_block(
             "tooltip",
             "Tooltip",
             None,
@@ -3089,6 +3105,41 @@ fn a_hidden_motion_choice_reveals_and_changes_on_the_first_press(cx: &mut TestAp
         assert!(c.reduce_motion());
         w.press("left", c);
         assert!(!c.reduce_motion());
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn tab_brings_the_next_gallery_specimen_into_view(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (window, view) = crate::test_support::open_window(cx, WindowOptions::default(), |w, c| {
+        c.new(|c| Gallery::new(w, c))
+    });
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    cx.update(|w, c| {
+        w.activate_window();
+        view.update(c, |g, c| g.pick_page(Page::Frames, w, c));
+        w.render_frame(c);
+        view.read(c).splitter_focus.clone().focus(w, c);
+    });
+    for _ in 0..5 {
+        cx.simulate_keystrokes("tab");
+        if cx.update(|w, c| view.read(c).form_button.is_focused(w)) {
+            break;
+        }
+    }
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let g = view.read(c);
+        assert!(g.form_button.is_focused(w));
+        let button = w.find("open-floating").bounds();
+        assert_eq!(g.scroll.bounds().intersect(&button), button);
+        g.scroll.set_offset(Default::default());
+        w.render_frame(c);
+        w.render_frame(c);
+        assert_eq!(view.read(c).scroll.offset().y, px(0.));
     });
 }
 
