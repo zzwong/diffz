@@ -321,6 +321,23 @@ pub fn icon_button(
     button
 }
 
+/// Move within an ordered list without displacing the query or result actions.
+pub(crate) fn step_button(
+    id: &'static str,
+    forward: bool,
+    label: &'static str,
+    skin: Skin,
+) -> Button {
+    let arrow = if forward {
+        AppIcon::ArrowDown
+    } else {
+        AppIcon::ArrowUp
+    };
+    icon_button(id, Icon::new(arrow), label, skin)
+        .style(ButtonStyle::Quiet)
+        .tooltip(label)
+}
+
 impl Button {
     fn new(id: ElementId, label: Option<SharedString>, skin: Skin) -> Self {
         Self {

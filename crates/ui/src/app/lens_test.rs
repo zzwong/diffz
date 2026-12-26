@@ -3963,6 +3963,49 @@ fn api_detail_renders_inline_signature_token_diff(cx: &mut TestAppContext) {
 
 #[cfg(feature = "syntax")]
 #[gpui_kit::test]
+fn added_api_wraps_a_whole_signature_above_one_row_of_actions(cx: &mut TestAppContext) {
+    let (workbench, visual) = rooted_ui(cx);
+    let first = "pub fn first(path: &str, options: Options, mode: AccessMode) -> bool { true }";
+    let second = "pub fn second() {}";
+    let patch = hunk_patch(
+        "src/lib.rs",
+        1,
+        &[&format!("+{first}"), &format!("+{second}")],
+    );
+    let changes = diffz_core::lens::model::compare(
+        diffz_core::lens::api::extract("").unwrap(),
+        diffz_core::lens::api::extract(&format!("{first}\n{second}\n")).unwrap(),
+    )
+    .unwrap();
+    ui_update(visual, &workbench, |app, window, cx| {
+        let opened = opened_patch("api-added", &patch);
+        let file = opened.snapshot.patch.files[0].id.clone();
+        app.install(opened, vec![], cx);
+        app.lenses.comparisons.push(Comparison {
+            lens: "api".into(),
+            file,
+            result: Ok(changes),
+        });
+        app.show_lenses(window, cx);
+        app.navigate_lens("api", cx);
+    });
+    visual.update(|w, c| {
+        let signature = w.find("api-new-signature").bounds();
+        assert!(signature.size.height > px(20.));
+        let y = w.find("Previous").bounds().top();
+        for id in ["Next", "lens-comment", "lens-open"] {
+            assert_eq!(w.find(id).bounds().top(), y);
+        }
+        w.click("Previous", c);
+        assert_eq!(workbench.read(c).lenses.selected, 1);
+        w.render_frame(c);
+        w.click("Next", c);
+        assert_eq!(workbench.read(c).lenses.selected, 0);
+    });
+}
+
+#[cfg(feature = "syntax")]
+#[gpui_kit::test]
 fn api_multiline_signature_narrows_to_changed_line_for_comments(cx: &mut TestAppContext) {
     let (workbench, visual) = rooted_ui(cx);
     let old_source =

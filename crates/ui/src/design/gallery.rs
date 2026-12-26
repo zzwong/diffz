@@ -411,7 +411,7 @@ impl Gallery {
     }
 }
 
-/// One state of a block: its name and a note on the left, the block on the right.
+/// Move the specimen below its label before even a paired media sample gets squeezed.
 fn specimen(
     label: impl Into<SharedString>,
     note: Option<&str>,
@@ -425,8 +425,10 @@ fn specimen(
         .px(SPACE_12)
         .py(SPACE_12)
         .flex()
+        .flex_wrap()
         .items_start()
-        .gap(SPACE_16)
+        .gap_x(SPACE_16)
+        .gap_y(SPACE_8)
         .child(
             div()
                 .w(LABEL_WIDTH)
@@ -452,6 +454,8 @@ fn specimen(
         .child(
             div()
                 .flex_1()
+                .flex_basis(MEDIA_STACK_BELOW)
+                .max_w_full()
                 .min_w_0()
                 .min_h(CONTROL_HEIGHT)
                 .flex()
@@ -1704,12 +1708,11 @@ impl Gallery {
                     sample_list(
                         skin,
                         [
-                            lrow("lens-nav-overview", "Review overview").opens(),
+                            lrow("lens-nav-overview", "Review overview"),
                             lrow("lens-nav-permissions", "Permissions")
-                                .detail("1 line widens what an agent or workflow may do")
-                                .opens(),
-                            lrow("lens-nav-noise", "Noise").detail("2 folded").opens(),
-                            lrow("lens-nav-settings", "Manage Lenses").opens(),
+                                .lens_summary("1 line widens what an agent or workflow may do"),
+                            lrow("lens-nav-noise", "Noise").lens_summary("2 folded"),
+                            lrow("lens-nav-settings", "Manage Lenses"),
                         ],
                     ),
                 ),
@@ -1720,9 +1723,8 @@ impl Gallery {
                     sample_list(
                         skin,
                         [lrow("lens-nav-hover", "Moved code")
-                            .detail("3 moved lines")
-                            .shown(Shown::Hover)
-                            .opens()],
+                            .lens_summary("3 moved lines")
+                            .shown(Shown::Hover)],
                     ),
                 ),
                 specimen(
@@ -1732,10 +1734,9 @@ impl Gallery {
                     sample_list(
                         skin,
                         [lrow("lens-nav-current-cursor", "Dependencies")
-                            .detail("2 added, 1 changed, 0 removed")
+                            .lens_summary("2 added, 1 changed, 0 removed")
                             .current(true)
-                            .cursor(true)
-                            .opens()],
+                            .cursor(true)],
                     ),
                 ),
                 specimen(
@@ -1745,8 +1746,7 @@ impl Gallery {
                     sample_list(
                         skin,
                         [lrow("lens-nav-zero", "Permissions")
-                            .detail("No line widens what an agent or workflow may do")
-                            .opens()],
+                            .lens_summary("No line widens what an agent or workflow may do")],
                     ),
                 ),
                 specimen(
@@ -1759,11 +1759,9 @@ impl Gallery {
                         skin,
                         [
                             lrow("lens-nav-incomplete", "Dependencies")
-                                .detail("Cargo.lock: Both revisions are needed.")
-                                .opens(),
+                                .lens_summary("Cargo.lock: Both revisions are needed."),
                             lrow("lens-nav-failed", "Public API")
-                                .detail("src/lib.rs: The file is binary.")
-                                .opens(),
+                                .lens_summary("src/lib.rs: The file is binary."),
                         ],
                     ),
                 ),
@@ -1913,7 +1911,52 @@ impl Gallery {
                 ),
             ],
         );
-        vec![overview, manage, permissions, unavailable]
+        let signature =
+            "pub fn open_with_options(path: &Path, options: OpenOptions) -> Result<File, Error>";
+        let api = block(
+            "lens-api",
+            "Public API",
+            None,
+            skin,
+            vec![specimen(
+                "Added function",
+                Some("The entire signature wraps. The arrows step between results."),
+                skin,
+                div()
+                    .w_full()
+                    .max_w(px(360.))
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_8)
+                    .bg(skin.surface)
+                    .p(SPACE_8)
+                    .rounded(RADIUS_MD)
+                    .child(signature_card(
+                        "lens-signature",
+                        format!("New signature: {signature}"),
+                        vec![(signature.into(), true)],
+                        skin.added,
+                        skin,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_4)
+                            .ty(Role::Caption)
+                            .child(step_button("lens-prev", false, "Previous result", skin))
+                            .child(step_button("lens-next", true, "Next result", skin))
+                            .child("New 1500")
+                            .child(
+                                button("lens-comment", "Comment", skin).style(ButtonStyle::Quiet),
+                            )
+                            .child(
+                                button("lens-open", "Open File", skin).style(ButtonStyle::Quiet),
+                            ),
+                    ),
+            )],
+        );
+        vec![overview, manage, permissions, unavailable, api]
     }
 
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {
@@ -2455,6 +2498,7 @@ impl Gallery {
         families.extend(SPECIMEN_FAMILIES.into_iter().filter(|f| *f != interface));
         let column = |family: &'static str, sample: &'static str| {
             div()
+                .max_w_full()
                 .flex()
                 .flex_col()
                 .gap(SPACE_2)
@@ -2677,7 +2721,8 @@ impl Gallery {
         let skin = self.skin();
         div()
             .id("gallery-footer")
-            .h(BAR_HEIGHT)
+            .min_h(BAR_HEIGHT)
+            .py(SPACE_4)
             .flex_shrink_0()
             .px(SPACE_20)
             .flex()
@@ -2688,12 +2733,8 @@ impl Gallery {
             .bg(skin.surface)
             .child(key_hints(
                 "gallery-keys",
-                &[
-                    ("Tab", "Next control"),
-                    ("←→", "Change a choice"),
-                    ("Esc", "Close"),
-                ],
-                "Press the focused control",
+                &[("Tab", "Next control"), ("←→", "Choose"), ("Esc", "Close")],
+                "Activate",
                 skin,
                 Ground::Surface,
             ))
@@ -3134,11 +3175,36 @@ fn panel_kinds_include_lenses_and_evidence_in_context_order() {
 
 #[cfg(test)]
 #[gpui_kit::test]
+fn narrow_gallery_keeps_the_footer_and_paired_notices_in_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (view, visual) = cx.add_window_view(Gallery::new);
+    visual.simulate_resize(size(px(640.), px(560.)));
+    visual.update(|w, c| {
+        view.update(c, |g, c| g.pick_page(Page::Frames, w, c));
+        w.render_frame(c);
+        let keys = w.find("gallery-keys").bounds();
+        assert!(keys.top() >= view.read(c).scroll.bounds().bottom() && keys.bottom() <= px(560.));
+        view.update(c, |g, c| g.pick_page(Page::Media, w, c));
+    });
+    visual.run_until_parked();
+    visual.update(|w, c| {
+        w.render_frame(c);
+        let g = view.read(c);
+        let left = g.copy_anchors[0].bounds().unwrap();
+        let right = g.copy_anchors[1].bounds().unwrap();
+        assert!(right.right() - left.left() >= MEDIA_STACK_BELOW - SPACE_16 * 2.);
+        assert!(right.right() < px(640.));
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
 fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     cx.update(gpui_kit::init);
     let (view, visual) = cx.add_window_view(Gallery::new);
-    visual.simulate_resize(size(px(1040.), px(1400.)));
+    visual.simulate_resize(size(px(1040.), px(1800.)));
     for dark in [true, false] {
         visual.update(|w, cx| {
             view.update(cx, |g, cx| {
@@ -3149,6 +3215,12 @@ fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
             w.render_frame(cx);
             assert_eq!(view.read(cx).page, Page::Lenses);
             assert_eq!(view.read(cx).dark, dark);
+            let signature = w.find("lens-signature").bounds();
+            assert!(signature.size.height >= px(2. * Role::Body.line_height()));
+            assert_eq!(
+                w.find("lens-next").bounds().top(),
+                w.find("lens-open").bounds().top()
+            );
             for id in [
                 "lens-nav-overview",
                 "lens-nav-hover",
@@ -3162,6 +3234,8 @@ fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
                 "lens-permissions-pair",
                 "lens-view-patch",
                 "lens-view-patch-incomplete",
+                "lens-signature",
+                "lens-next",
             ] {
                 assert!(
                     w.try_find(id).is_some(),

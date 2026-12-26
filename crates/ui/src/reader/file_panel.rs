@@ -19,6 +19,12 @@ impl PanelResizeState {
 }
 
 impl PanelWidths {
+    pub(crate) fn initial_files(window: &Window, preferred: f32) -> f32 {
+        (f32::from(window.viewport_size().width) / 3.)
+            .floor()
+            .clamp(MIN_FILES, preferred)
+    }
+
     fn adjust(&mut self, left: bool, start: f32, width: f32) {
         // A step against a limit must not replace a wider preference.
         if width == start {
@@ -26,6 +32,7 @@ impl PanelWidths {
         }
         if left {
             self.files = width;
+            self.files_resized = true;
         } else {
             self.overview = width;
         }
@@ -108,6 +115,9 @@ impl Workbench {
         adjustment: Option<(bool, f32)>,
     ) -> PanelWidths {
         let width = f32::from(window.viewport_size().width);
+        if !sizes.files_resized && self.files_visible {
+            sizes.files = PanelWidths::initial_files(window, sizes.files.max(MIN_FILES));
+        }
         let reserve_both = width >= DOCK_WIDTH || self.shows_image_cards();
         let fit = |desired: f32, minimum: f32, other: Option<f32>| {
             let reserved = other.filter(|_| reserve_both).map_or(0., |w| w + 6.);

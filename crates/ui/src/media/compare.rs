@@ -654,7 +654,7 @@ impl Workbench {
     pub(crate) fn diff_pane_width(&self, window: &Window) -> Pixels {
         if let Some(display) = &self.scope.display {
             let files = if display.files {
-                crate::app::scope::FILES_WIDTH
+                crate::app::scope::files_width(window)
             } else {
                 0.
             };

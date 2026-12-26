@@ -671,7 +671,7 @@ impl Workbench {
         );
         let hidden = tree.hide_reviewed;
         let width = if display.is_some() {
-            crate::app::scope::FILES_WIDTH
+            crate::app::scope::files_width(window)
         } else {
             self.files_width
         };

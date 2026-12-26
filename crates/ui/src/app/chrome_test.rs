@@ -504,6 +504,79 @@ fn the_reader_keeps_file_actions_in_the_toolbar_and_progress_in_the_tree(cx: &mu
 }
 
 #[gpui_kit::test]
+fn narrow_files_leave_room_for_source_and_keep_one_palette_opener(cx: &mut TestAppContext) {
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    cx.update(|w, c| {
+        view.update(c, |a, c| {
+            a.install(opened("example.rs", "value"), vec![], c);
+            a.files_visible = true;
+        });
+        w.render_frame(c);
+        assert_eq!(view.read(c).files_width, 213.);
+        assert_eq!(super::scope::files_width(w), 213.);
+        assert!(view.read(c).diff_pane_width(w) > px(400.));
+        assert!(w.try_find("more").is_none());
+        assert!(w.find("commands").bounds().right() < px(213.));
+    });
+    cx.simulate_resize(size(px(900.), px(620.)));
+    cx.update(|w, c| {
+        w.render_frame(c);
+        assert_eq!(view.read(c).files_width, 282.);
+        view.update(c, |a, c| a.command(Command::Files, w, c));
+        w.render_frame(c);
+        assert!(w.find("commands").bounds().left() > px(282.));
+        w.click("commands", c);
+        assert!(view.read(c).panel == Panel::Palette);
+    });
+}
+
+#[gpui_kit::test]
+fn find_keeps_typing_in_the_query_and_never_leaves_a_no_match_toast(cx: &mut TestAppContext) {
+    cx.update(crate::commands::bind);
+    let (view, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    cx.update(|w, c| {
+        view.update(c, |a, c| {
+            a.install(opened("example.rs", "value value"), vec![], c);
+            a.command(Command::Find, w, c);
+        });
+        w.render_frame(c);
+        for id in ["prev-match", "next-match"] {
+            assert_eq!(
+                w.find(id).bounds().size.width,
+                crate::design::CONTROL_HEIGHT
+            );
+        }
+    });
+    cx.simulate_input("val");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        assert_eq!(view.read(c).search_index, 0);
+        assert!(
+            view.read(c)
+                .find_input
+                .read(c)
+                .focus_handle(c)
+                .is_focused(w)
+        );
+        w.click("prev-match", c);
+        assert_eq!(view.read(c).search_index, 1);
+        w.click("next-match", c);
+        assert_eq!(view.read(c).search_index, 0);
+    });
+    cx.simulate_input("xyz");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let a = view.read(c);
+        assert_eq!(a.find_input.read(c).value().as_ref(), "valxyz");
+        assert!(a.search_hits.is_empty());
+        assert!(!a.status.contains("no matches"));
+        assert!(a.find_input.read(c).focus_handle(c).is_focused(w));
+    });
+}
+
+#[gpui_kit::test]
 fn docking_the_inspector_preserves_the_reader_frame(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(1344.), px(840.)));

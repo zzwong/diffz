@@ -276,7 +276,6 @@ impl Workbench {
                 || self.find_next_focus.contains_focused(window, cx))
         {
             self.navigate_hit(!mods.shift, cx);
-            self.find_next_focus.focus(window, cx);
             cx.stop_propagation();
             return;
         }

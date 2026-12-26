@@ -397,7 +397,12 @@ impl Workbench {
         .on_click(cx.listener(|a, _, _, c| a.toggle_reviewed(c)))
     }
 
-    pub(crate) fn toolbar(&self, width: f32, cx: &mut Context<Self>) -> (AnyElement, Pixels) {
+    pub(crate) fn toolbar(
+        &self,
+        width: f32,
+        show_palette: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Pixels) {
         let display = self.scope.display.as_ref();
         if display.is_some() && self.displayed_viewport().is_none() {
             return (div().into_any_element(), px(0.));
@@ -461,7 +466,9 @@ impl Workbench {
         } else {
             0.
         };
-        let controls_width = 360. + extra + counts.map_or(0., extra_digits);
+        let controls_width = if reader && !show_palette { 330. } else { 360. }
+            + extra
+            + counts.map_or(0., extra_digits);
         let stacked = width
             < controls_width
                 + if reader {
@@ -731,26 +738,28 @@ impl Workbench {
                     .tooltip(tip("Find in diff", Command::Find))
                     .on_click(cx.listener(|a, _, w, c| a.command(Command::Find, w, c))),
             )
-            .when(reader, |d| {
+            .when(show_palette, |d| {
                 d.child(self.tool(
-                    "more",
-                    IconName::Ellipsis,
+                    "commands",
+                    IconName::Command,
                     "Command palette",
                     Command::Palette,
                     cx,
                 ))
-                .child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_4).bg(skin.border))
-                .child(
-                    button("preview", "Review", skin)
-                        .style(if matches!(self.panel, Panel::Line | Panel::Preview) {
-                            ButtonStyle::Neutral
-                        } else {
-                            ButtonStyle::Primary
-                        })
-                        .on(bar)
-                        .tooltip(tip("Review summary and local drafts", Command::Preview))
-                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Preview, w, c))),
-                )
+            })
+            .when(reader, |d| {
+                d.child(div().w(px(1.)).h(ICON_SIZE).mx(SPACE_4).bg(skin.border))
+                    .child(
+                        button("preview", "Review", skin)
+                            .style(if matches!(self.panel, Panel::Line | Panel::Preview) {
+                                ButtonStyle::Neutral
+                            } else {
+                                ButtonStyle::Primary
+                            })
+                            .on(bar)
+                            .tooltip(tip("Review summary and local drafts", Command::Preview))
+                            .on_click(cx.listener(|a, _, w, c| a.command(Command::Preview, w, c))),
+                    )
             });
         let bar = div()
             .debug_selector(|| "toolbar".into())

@@ -202,12 +202,14 @@ pub(crate) struct ThemeEntry {
 #[derive(Clone, Copy)]
 pub(crate) struct PanelWidths {
     pub files: f32,
+    pub(crate) files_resized: bool,
     pub overview: f32,
 }
 
 impl PanelWidths {
     const DEFAULT: Self = Self {
         files: 282.,
+        files_resized: false,
         overview: 400.,
     };
 }
