@@ -7,6 +7,8 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-25
+
 ### Added
 
 - Right-click a changed file to open it, comment on it or mark it reviewed.
@@ -24,7 +26,6 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   button, and find and lenses use compact arrows.
 - **Review preview** is as wide as the panel it covers, and lists your drafts in
   small windows too.
-
 - Titles, headings, fields and lists start on the same edge in every dialog and
   panel. Text fields no longer indent their text twice.
 - The review header keeps the scope, state and author on one line. **Overview**,
