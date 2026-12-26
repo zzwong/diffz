@@ -571,10 +571,13 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .min_w_0();
+        let raised = self.home_raised(window);
         if self.home.rail_visible {
-            row = row.child(self.home_rail(cx));
+            let bar = raised.then(|| self.home_sidebar_bar(window, cx));
+            row = row.child(self.home_rail(bar, cx));
         }
         let mut workspace = div()
+            .debug_selector(|| "home-workspace".into())
             .h_flex()
             .items_stretch()
             .flex_1()
@@ -587,14 +590,29 @@ impl Workbench {
             .overflow_hidden()
             .mr(crate::design::SPACE_8)
             .mb(crate::design::SPACE_8)
+            .when(raised, |d| d.mt(crate::design::SPACE_8))
             .when(!self.home.rail_visible, |d| d.ml(crate::design::SPACE_8))
-            .child(self.home_center(&rows, offer_briefing.then_some(show_brief), cx));
+            .child(self.home_center(&rows, offer_briefing.then_some(show_brief), raised, cx));
         if show_brief && !overlay {
             workspace = workspace.child(self.home_briefing(false, &rows, cx));
         }
         row = row.child(workspace.relative().children(self.status_overlay()));
         if show_brief && overlay {
-            row = row.child(self.home_briefing(true, &rows, cx));
+            row = row.child(
+                div()
+                    .absolute()
+                    .top(if raised {
+                        crate::design::SPACE_8
+                    } else {
+                        px(0.)
+                    })
+                    .bottom(crate::design::SPACE_8)
+                    .right(crate::design::SPACE_8)
+                    .occlude()
+                    .rounded(crate::design::RADIUS_LG)
+                    .shadow(crate::design::sheet_shadow())
+                    .child(self.home_briefing(true, &rows, cx)),
+            );
         }
         if self.home.customize_open {
             row = row.child(self.home_customize_popover(window, cx));

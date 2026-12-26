@@ -1141,3 +1141,37 @@ fn a_panel_opens_without_an_older_message(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui_kit::test]
+fn home_content_has_even_gaps_and_its_actions_sit_over_the_sidebar(cx: &mut TestAppContext) {
+    let (app, cx) = rooted_workbench(cx);
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.update(|w, cx| {
+        app.update(cx, |a, cx| {
+            a.install(opened("a.rs", "new"), vec![], cx);
+            a.showing_home = true;
+            cx.notify();
+        });
+        w.render_frame(cx);
+        let rail = crate::home::rail::RAIL_WIDTH;
+        for id in ["home-rail-toggle", "open", "outbox", "themes", "theme"] {
+            assert!(w.find(id).bounds().right() <= rail, "{id}");
+        }
+        assert!(w.find("home-return-reader").bounds().right() <= rail);
+        assert!(w.find("home-refresh").bounds().left() > rail);
+    });
+    let content = cx.debug_bounds("home-workspace").unwrap();
+    assert_eq!(content.top(), px(800.) - content.bottom());
+    assert_eq!(content.top(), px(1200.) - content.right());
+
+    // The sidebar can still come back once its bar is gone.
+    cx.update(|w, cx| {
+        w.click("home-rail-toggle", cx);
+        w.render_frame(cx);
+        assert!(!app.read(cx).home.rail_visible);
+        assert!(w.try_find("home-return-reader").is_some() || cfg!(target_os = "macos"));
+        w.click("home-rail-toggle", cx);
+        w.render_frame(cx);
+        assert!(app.read(cx).home.rail_visible);
+    });
+}
