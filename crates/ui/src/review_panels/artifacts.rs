@@ -198,8 +198,8 @@ impl Workbench {
                 if let Some(rev) = self.artifacts.active_revision(head_oid) {
                     items.push(
                         self.artifact_detail_section(rev, head_oid, list, window, cx)
-                            .track_focus(&detail_focus)
                             .test_support()
+                            .track_focus(&detail_focus)
                             .into_any_element(),
                     );
                 }
@@ -227,10 +227,11 @@ impl Workbench {
             .and_then(|a| a.snapshot.remote.as_ref());
         let github_url = target.and_then(|t| github_artifact_url(t, rev.number));
 
+        let title = format!("#{} {}", rev.number, rev.name);
         let mut section = div()
             .id(("artifact-detail", rev.number))
             .role(Role::Group)
-            .aria_label(rev.name.to_string())
+            .aria_label(title.clone())
             .flex()
             .flex_col()
             .gap(SPACE_8)
@@ -296,7 +297,7 @@ impl Workbench {
                 div()
                     .ty(Ty::Heading)
                     .text_color(skin.ink(Ink::Text, fill))
-                    .child(rev.name.to_string()),
+                    .child(title),
             )
             .child(chips);
         if !meta_parts.is_empty() {

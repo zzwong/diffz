@@ -534,6 +534,7 @@ fn activating_an_artifact_reaches_its_revisions_below_a_long_list(cx: &mut TestA
         settle(w, cx);
         let detail = w.find(("artifact-detail", 1u64));
         assert!(detail.visible());
+        assert_eq!(detail.label(), Some("#1 visual-walkthrough.md"));
         assert_eq!(detail.focused(), Some(true));
         w.press("tab", cx);
         let first = w.find(("artifact-rev-btn", 3u64));
