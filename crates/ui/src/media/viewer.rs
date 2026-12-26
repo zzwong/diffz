@@ -157,6 +157,12 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let close = cx.listener(|this, _: &(), window, cx| this.close_viewer(window, cx));
+        let configure = |overlay: crate::design::Overlay| {
+            overlay
+                .focus(&self.media.viewer_focus)
+                .esc_handled_elsewhere()
+                .on_dismiss(move |window, cx| close(&(), window, cx))
+        };
         let (id, side) = match self.media.viewer.as_ref()? {
             ViewerAt::File { file, side, .. } => (file, *side),
             ViewerAt::Video(_) => return self.movie_viewer(window, cx),
@@ -175,10 +181,7 @@ impl Workbench {
                         (p.name(), image)
                     });
                     return Some(
-                        crate::design::picture_pair_overlay(pictures, self.skin())
-                            .focus(&self.media.viewer_focus)
-                            .esc_handled_elsewhere()
-                            .on_dismiss(move |w, c| close(&(), w, c))
+                        configure(crate::design::picture_pair_overlay(pictures, self.skin()))
                             .into_any_element(),
                     );
                 }
@@ -205,10 +208,8 @@ impl Workbench {
                         title.as_deref().unwrap_or_else(|| p.name()),
                         picture,
                         self.skin(),
+                        configure,
                     )
-                    .focus(&self.media.viewer_focus)
-                    .esc_handled_elsewhere()
-                    .on_dismiss(move |w, c| close(&(), w, c))
                     .into_any_element(),
                 );
             }
@@ -230,10 +231,7 @@ impl Workbench {
                     return None;
                 };
                 return Some(
-                    crate::design::picture_overlay(p.name(), picture, self.skin())
-                        .focus(&self.media.viewer_focus)
-                        .esc_handled_elsewhere()
-                        .on_dismiss(move |w, c| close(&(), w, c))
+                    crate::design::picture_overlay(p.name(), picture, self.skin(), configure)
                         .into_any_element(),
                 );
             }
@@ -261,7 +259,32 @@ impl Workbench {
             Side::Right => Side::Left,
         };
         let both = self.viewer_state(id, other) != ImageState::Missing;
+        let hints: &[(&str, &str)] = if both {
+            &[("← →", "Before or after"), ("Esc", "Close")]
+        } else {
+            &[("Esc", "Close")]
+        };
+        let keys = key_hints_without_enter("viewer-keys", hints, skin, Ground::Raised);
+        let mut label = a11y_label(shown, &path, &state);
         let body = match &state {
+            ImageState::Ready(ready) if !matches!(ready.note(), PreviewNote::FirstFrame) => {
+                return Some(
+                    crate::design::StillViewer {
+                        overlay: configure(media_overlay(
+                            "image-viewer",
+                            &path,
+                            shown,
+                            ready.note(),
+                            skin,
+                            window,
+                        )),
+                        surface: self.viewer_surface(ready, cx),
+                        label,
+                        footer: keys.into_any_element(),
+                    }
+                    .into_any_element(),
+                );
+            }
             ImageState::Ready(ready) => div()
                 .flex_1()
                 .min_h_0()
@@ -293,17 +316,10 @@ impl Workbench {
             )
             .into_any_element(),
         };
-        let hints: &[(&str, &str)] = if both {
-            &[("← →", "Before or after"), ("Esc", "Close")]
-        } else {
-            &[("Esc", "Close")]
-        };
-        let keys = key_hints_without_enter("viewer-keys", hints, skin, Ground::Raised);
         let mut detail = match &state {
             ImageState::Ready(ready) => ready.note(),
             _ => PreviewNote::None,
         };
-        let mut label = a11y_label(shown, &path, &state);
         let footer = if let ImageState::Ready(ready) = &state
             && is_local(&snapshot)
             && matches!(detail, PreviewNote::FirstFrame)
@@ -352,24 +368,28 @@ impl Workbench {
             keys.into_any_element()
         };
         Some(
-            media_overlay("image-viewer", &path, shown, detail, skin, window)
-                .focus(&self.media.viewer_focus)
-                .esc_handled_elsewhere()
-                .on_dismiss(move |window, cx| close(&(), window, cx))
-                .child(
-                    div()
-                        .id("viewer-image")
-                        .role(Role::Image)
-                        .aria_label(label)
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .child(body)
-                        .test_support(),
-                )
-                .footer(footer)
-                .into_any_element(),
+            configure(media_overlay(
+                "image-viewer",
+                &path,
+                shown,
+                detail,
+                skin,
+                window,
+            ))
+            .child(
+                div()
+                    .id("viewer-image")
+                    .role(Role::Image)
+                    .aria_label(label)
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .test_support(),
+            )
+            .footer(footer)
+            .into_any_element(),
         )
     }
 }

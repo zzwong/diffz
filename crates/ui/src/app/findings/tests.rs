@@ -162,6 +162,63 @@ fn report_jump_preserves_review_and_restores_scrolled_search(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn changing_the_path_clears_the_previous_error_or_pending_read(cx: &mut TestAppContext) {
+    let (view, v) = rooted_workbench(cx);
+    v.update(|w, c| {
+        view.update(c, |app, c| {
+            app.install(comparison(), vec![], c);
+            app.showing_home = false;
+            enter(app, std::path::Path::new("relative"), w, c);
+            assert!(app.report.error.is_some());
+            app.report_input
+                .update(c, |input, c| input.replace_all("/example/new.json", w, c));
+        });
+    });
+    v.update(|w, c| {
+        view.update(c, |app, c| {
+            assert!(app.report.error.is_none());
+            app.load_report(w, c);
+            assert!(app.report.task.is_some());
+            app.report_input
+                .update(c, |input, c| input.replace_all("/example/other.json", w, c));
+        });
+    });
+    v.update(|_, c| assert!(view.read(c).report.task.is_none()));
+}
+
+#[gpui_kit::test]
+fn report_reveals_the_jump_button_after_long_coverage(cx: &mut TestAppContext) {
+    let (view, v) = rooted_workbench(cx);
+    v.simulate_resize(size(px(640.), px(560.)));
+    v.update(|w, c| {
+        view.update(c, |app, c| {
+            app.install(comparison(), vec![], c);
+            app.showing_home = false;
+            let data = report().replace("Only public types", &"Only public types. ".repeat(80));
+            let r = diffz_core::findings::check(
+                &app.active.as_ref().unwrap().snapshot,
+                data.as_bytes(),
+            )
+            .unwrap();
+            app.report.install(r);
+            app.inspector_visible = true;
+            app.choose_kind(ContextKind::Annotations, w, c);
+            app.focus_report_action(w, c);
+        });
+        w.render_frame(c);
+        w.render_frame(c);
+        assert!(w.find("jump-finding").visible());
+        w.press("shift-tab", c);
+        w.render_frame(c);
+        assert!(w.find("next-finding").visible());
+        w.press("enter", c);
+        w.render_frame(c);
+        assert_eq!(view.read(c).report.selected, 1);
+        assert!(w.find("next-finding").visible());
+    });
+}
+
+#[gpui_kit::test]
 fn changing_revision_drops_loaded_and_in_flight_reports(cx: &mut TestAppContext) {
     let (view, v) = rooted_workbench(cx);
     let dir = tempfile::tempdir().unwrap();

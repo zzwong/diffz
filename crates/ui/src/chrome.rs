@@ -42,17 +42,29 @@ fn legacy_git_range(origin: &str, from: &str, to: &str) -> bool {
         && to == &head[..12]
 }
 
+/// Drop only the provider's exact suffix, never a separator in the author's title.
+pub(crate) fn hosted_title(snapshot: &Snapshot) -> Option<&str> {
+    let remote = snapshot.remote.as_ref()?;
+    let text = snapshot.title.as_str();
+    if remote.pr == 0 {
+        return Some(text);
+    }
+    let name = workspace::identity(snapshot);
+    let suffix = match &remote.entire {
+        Some(target) => format!(" · {}/{name}", target.forge),
+        None => format!(" · {name}"),
+    };
+    Some(
+        text.strip_suffix(&suffix)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(text),
+    )
+}
+
 fn snapshot_title(snapshot: &Snapshot) -> ReviewTitle<'_> {
     let text = snapshot.title.as_str();
-    // The providers append the review identity. It already appears above
-    // the title. Never split an arbitrary middle dot in a user's title.
-    if let Some(remote) = &snapshot.remote {
-        let name = workspace::identity(snapshot);
-        let suffix = match &remote.entire {
-            Some(target) => format!(" · {}/{name}", target.forge),
-            None => format!(" · {name}"),
-        };
-        return ReviewTitle::Text(text.strip_suffix(&suffix).unwrap_or(text));
+    if let Some(title) = hosted_title(snapshot) {
+        return ReviewTitle::Text(title);
     }
     // Only a local comparison appends a pair of object IDs. The path and ref
     // names before that suffix can contain the same separators.
@@ -166,7 +178,7 @@ impl Workbench {
     fn allow_byline_tip(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
             && self.panel == Panel::None
-            && !self.context_menu
+            && !self.menu_open()
             && !self.byline_press.enter
             && !self.byline_press.space
             && !self.byline_press.pointer
@@ -733,8 +745,8 @@ impl Workbench {
             )
             .when(reader, |d| {
                 d.child(self.tool(
-                    "more",
-                    IconName::Ellipsis,
+                    "commands",
+                    IconName::Command,
                     "Command palette",
                     Command::Palette,
                     cx,

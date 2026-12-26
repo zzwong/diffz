@@ -7,7 +7,23 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Right-click a changed file to open it, comment on it or mark it reviewed.
+  Right-click a source line to copy it or comment on it.
+- Zoom and pan images in changed files, descriptions, **Evidence** and
+  **Artifacts** with the wheel, a pinch, the buttons or `+`, `-` and `0`.
+  Switching between **Before** and **After** keeps the view when both are the
+  same size.
+
 ### Changed
+
+- **Appearance** keeps your saved file icon, motion and theme choices at the top.
+  Click one to jump to that section.
+- Narrow windows give more room to the diff. The toolbar has one command palette
+  button, and find and lenses use compact arrows.
+- **Review preview** is as wide as the panel it covers, and lists your drafts in
+  small windows too.
 
 - Titles, headings, fields and lists start on the same edge in every dialog and
   panel. Text fields no longer indent their text twice.
@@ -24,6 +40,18 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `Enter` in the file filter opens the first match, and `Enter` in find keeps
+  the cursor in the search field.
+- Long **Public API** signatures wrap, and **Open File** stays beside the other
+  lens actions.
+- **Export context** needs selected text, and keeps the file path, button and any
+  error in view.
+- The last reply stays clear of the comment toolbar, and marked lines show
+  readable text instead of Markdown.
+- Changing the path of a report or an export clears the previous error.
+- Choosing an artifact brings its revisions into view.
+- Keyboard focus stays visible in long dialogs and lens settings, and `Esc`
+  closes lenses in a narrow window.
 - The file tree follows the open file when a lens, comment or search opens it.
 - A tooltip goes away when its button is pressed, so it no longer covers the
   panel that opens.

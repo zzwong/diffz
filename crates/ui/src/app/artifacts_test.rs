@@ -508,6 +508,47 @@ fn artifacts_tab_only_appears_for_github_prs_and_loads_lazily(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn activating_an_artifact_reaches_its_revisions_below_a_long_list(cx: &mut TestAppContext) {
+    let services = Arc::new(ArtifactTestServices::sample());
+    {
+        let mut reply = services.list_reply.lock().unwrap();
+        let items = &mut reply.as_mut().unwrap().items;
+        for number in 10..24 {
+            items.push(ArtifactSummary {
+                number,
+                ..items[0].clone()
+            });
+        }
+        let mut details = services.detail_replies.lock().unwrap();
+        let page = details.get_mut(&(1, 1)).unwrap().as_mut().unwrap();
+        page.versions[1].commit_oid = Some(HEAD_OID.into());
+    }
+    let (app, visual) = setup(services.clone(), github_snapshot(396, HEAD_OID), cx);
+    visual.simulate_resize(size(px(640.), px(560.)));
+    visual.update(|w, cx| app.update(cx, |a, cx| a.choose_kind(ContextKind::Artifacts, w, cx)));
+    visual.run_until_parked();
+    visual.update(|w, cx| {
+        settle(w, cx);
+        assert!(!w.find(("artifact-detail", 1u64)).visible());
+        w.click(("artifact-row", 1u64), cx);
+        settle(w, cx);
+        let detail = w.find(("artifact-detail", 1u64));
+        assert!(detail.visible());
+        assert_eq!(detail.label(), Some("#1 visual-walkthrough.md"));
+        assert_eq!(detail.focused(), Some(true));
+        w.press("tab", cx);
+        let first = w.find(("artifact-rev-btn", 3u64));
+        let next = w.find(("artifact-rev-btn", 2u64));
+        assert_eq!(first.focused(), Some(true));
+        assert_eq!(first.bounds().top(), next.bounds().top());
+        w.press("tab", cx);
+        w.press("enter", cx);
+        assert_eq!(app.read(cx).artifacts.selected_version, Some(2));
+    });
+    assert_eq!(services.detail_reads.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
 fn artifacts_revisions_shared_sha_pagination_and_bounded_diff(cx: &mut TestAppContext) {
     let services = Arc::new(ArtifactTestServices::sample());
     let (app, visual) = setup(services.clone(), github_snapshot(396, HEAD_OID), cx);

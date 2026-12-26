@@ -19,6 +19,15 @@ impl PanelResizeState {
 }
 
 impl PanelWidths {
+    pub(crate) fn initial_files(window: &Window, preferred: f32) -> f32 {
+        // At 640 px leave two thirds for source. Share additional room
+        // equally until Files reaches its normal width.
+        let width = f32::from(window.viewport_size().width);
+        (640. / 3. + (width - 640.) / 2.)
+            .floor()
+            .clamp(MIN_FILES, preferred)
+    }
+
     fn adjust(&mut self, left: bool, start: f32, width: f32) {
         // A step against a limit must not replace a wider preference.
         if width == start {
@@ -26,6 +35,7 @@ impl PanelWidths {
         }
         if left {
             self.files = width;
+            self.files_resized = true;
         } else {
             self.overview = width;
         }
@@ -49,13 +59,13 @@ impl Workbench {
         } else {
             0.
         };
-        let dock = self.overview_width.clamp(380., 480.);
+        let dock = self.overview_width;
         (self.panel == Panel::Preview
             && !self.showing_home
             && !self.scoped()
             && width >= DOCK_WIDTH
             && width - files - dock >= 410.)
-            .then(|| px(dock))
+            .then(|| self.inspector_width(window))
     }
 
     pub(crate) fn floating_inspector(&self, window: &Window) -> bool {
@@ -108,6 +118,11 @@ impl Workbench {
         adjustment: Option<(bool, f32)>,
     ) -> PanelWidths {
         let width = f32::from(window.viewport_size().width);
+        if self.files_visible && !sizes.files_resized && sizes.files == PanelWidths::DEFAULT_FILES {
+            sizes.files = PanelWidths::initial_files(window, sizes.files);
+        }
+        // Inline lenses sit above the source, so they take no width from Files.
+        let beside = self.inspector_visible && !self.inline_lenses(window);
         let reserve_both = width >= DOCK_WIDTH || self.shows_image_cards();
         let fit = |desired: f32, minimum: f32, other: Option<f32>| {
             let reserved = other.filter(|_| reserve_both).map_or(0., |w| w + 6.);
@@ -117,13 +132,9 @@ impl Workbench {
         // Reserve the inspector minimum first, then give it what's left of
         // the shared space. Neither limit depends on the previous frame.
         if self.files_visible {
-            sizes.files = fit(
-                sizes.files,
-                MIN_FILES,
-                self.inspector_visible.then_some(MIN_OVERVIEW),
-            );
+            sizes.files = fit(sizes.files, MIN_FILES, beside.then_some(MIN_OVERVIEW));
         }
-        if self.inspector_visible {
+        if beside {
             sizes.overview = fit(
                 sizes.overview,
                 MIN_OVERVIEW,
@@ -131,22 +142,14 @@ impl Workbench {
             );
         }
         if !self.files_visible && self.files_peek.shown() {
-            sizes.files = fit(
-                sizes.files,
-                MIN_FILES,
-                self.inspector_visible.then_some(sizes.overview),
-            );
+            sizes.files = fit(sizes.files, MIN_FILES, beside.then_some(sizes.overview));
         }
         // A divider must stop at the other panel, even if it could shrink further.
         if let Some((left, desired)) = adjustment {
             if left {
                 // Subtracting the fitted inspector can round the limit one
                 // float below the Files width that already fits.
-                let limit = fit(
-                    width,
-                    MIN_FILES,
-                    self.inspector_visible.then_some(sizes.overview),
-                );
+                let limit = fit(width, MIN_FILES, beside.then_some(sizes.overview));
                 sizes.files = desired.clamp(MIN_FILES, limit.max(sizes.files));
             } else {
                 sizes.overview = fit(
@@ -160,7 +163,7 @@ impl Workbench {
         // Fit the source lane on adjustments too, so a step against its limit
         // cannot replace a wider preference with an unreachable width.
         if self.files_visible
-            && self.inspector_visible
+            && beside
             && !self.rich_active()
             && let Some(view) = &self.viewport
             && !view.borrow().rows.is_empty()

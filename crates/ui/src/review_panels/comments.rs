@@ -384,7 +384,12 @@ impl Workbench {
             roots.len(),
             active.snapshot.overview.conversation.len(),
         );
-        if let Some(secs) = active.snapshot.overview.captured_at {
+        if let Some(secs) = active
+            .snapshot
+            .overview
+            .captured_at
+            .filter(|&secs| secs != 0)
+        {
             summary.push_str(&format!(
                 " · captured {}",
                 diffz_core::timefmt::short_unix_timestamp(secs)
@@ -403,7 +408,11 @@ impl Workbench {
             );
             return out;
         }
-        out.push(note("comments-summary", summary, skin, on).into_any_element());
+        out.push(
+            note("comments-summary", summary, skin, on)
+                .test_support()
+                .into_any_element(),
+        );
         let page = self.comment_page.min(total.saturating_sub(1) / PAGE);
         let start = page * PAGE;
         let budget = path_budget(self.overview_width);
@@ -460,13 +469,18 @@ impl Workbench {
                     let count = group.messages.len();
                     let location = active.threads.location(root);
                     let suffix = match &location {
-                        ThreadLocation::Line(_) => format!(":{}", t.line.unwrap_or(0)),
+                        ThreadLocation::Line(point) => format!(
+                            " · {}",
+                            point
+                                .side
+                                .span(t.start_line.unwrap_or(point.line), point.line)
+                        ),
                         ThreadLocation::File(_) => " · file comment".to_string(),
                         ThreadLocation::Outdated => String::new(),
                     };
                     let go_label = match &location {
-                        ThreadLocation::Line(_) => Some("Go to line"),
-                        ThreadLocation::File(_) => Some("Go to file"),
+                        ThreadLocation::Line(_) => Some("Go to Line"),
+                        ThreadLocation::File(_) => Some("Go to File"),
                         ThreadLocation::Outdated => None,
                     };
                     let mut entry = Item::new(("overview-thread", index), t.author.clone());
@@ -516,10 +530,10 @@ impl Workbench {
                         ));
                     }
                     entry.footer.push((
-                        button(("overview-open", index), "Open thread", skin)
+                        button(("overview-open", index), "Open Thread", skin)
                             .style(ButtonStyle::Quiet)
                             .on(Ground::Raised)
-                            .tooltip("Read and reply"),
+                            .tooltip("Read the full conversation"),
                         press(cx, move |a, w, c| a.show_thread(root, w, c)),
                     ));
                     out.push(item(entry, skin, budget, &active.comments_list));

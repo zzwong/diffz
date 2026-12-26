@@ -54,7 +54,11 @@ fn format_artifact_meta(summary: &ArtifactSummary, head_oid: &str) -> String {
 }
 
 impl Workbench {
-    pub(crate) fn artifacts_tab(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn artifacts_tab(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let skin = self.skin();
         let on = Ground::Surface;
         let Some(active) = &self.active else {
@@ -77,7 +81,7 @@ impl Workbench {
                     "artifacts-reload",
                     match self.artifacts.list {
                         Load::NotLoaded => "Load",
-                        Load::Failed(_) => "Try again",
+                        Load::Failed(_) => "Try Again",
                         _ => "Reload",
                     },
                     skin,
@@ -136,7 +140,7 @@ impl Workbench {
                     items.push(
                         panel_empty(
                             "artifacts-empty",
-                            "No pull request artifacts on this pull request.",
+                            "This pull request has no artifacts.",
                             skin,
                             on,
                         )
@@ -159,6 +163,11 @@ impl Workbench {
                     );
                 }
 
+                let detail_focus = window
+                    .use_keyed_state("artifact-detail-focus", cx, |_, cx| cx.focus_handle())
+                    .read(cx)
+                    .clone();
+                let detail_index = items.len() + 1;
                 let mut rows = div()
                     .flex()
                     .flex_col()
@@ -168,21 +177,33 @@ impl Workbench {
                 for summary in &artifact_list.items {
                     let selected = self.artifacts.selected_number == Some(summary.number);
                     let number = summary.number;
-                    let row =
-                        list_row(("artifact-row", summary.number), summary.name.clone(), skin)
-                            .detail(format_artifact_meta(summary, head_oid))
-                            .current(selected)
-                            .on_click(
-                                cx.listener(move |a, _, _, cx| a.select_artifact(number, cx)),
-                            );
+                    let scroll = list.scroll.clone();
+                    let focus = detail_focus.clone();
+                    let meta = format_artifact_meta(summary, head_oid);
+                    let row = list_row(("artifact-row", number), summary.name.clone(), skin)
+                        .code(format!("#{number}"))
+                        .tooltip(format!("#{} {} · {meta}", number, summary.name))
+                        .detail(meta)
+                        .current(selected)
+                        .on_click(cx.listener(move |a, _, window, cx| {
+                            a.select_artifact(number, cx);
+                            // The selected artifact can already be open, a page below the list.
+                            focus.focus(window, cx);
+                            scroll.scroll_to_top_of_item(detail_index);
+                            cx.notify();
+                        }));
                     rows = rows.child(list.item(("artifact-row-item", number), row));
                 }
                 items.push(rows.into_any_element());
+                if let Some(rev) = self.artifacts.active_revision(head_oid) {
+                    items.push(
+                        self.artifact_detail_section(rev, head_oid, list, window, cx)
+                            .test_support()
+                            .track_focus(&detail_focus)
+                            .into_any_element(),
+                    );
+                }
             }
-        }
-
-        if let Some(rev) = self.artifacts.active_revision(head_oid) {
-            items.push(self.artifact_detail_section(rev, head_oid, list, window, cx));
         }
 
         items
@@ -195,7 +216,7 @@ impl Workbench {
         list: &PanelList,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Stateful<Div> {
         let skin = self.skin();
         let on = Ground::Surface;
         let fill = skin.ground(on);
@@ -206,8 +227,11 @@ impl Workbench {
             .and_then(|a| a.snapshot.remote.as_ref());
         let github_url = target.and_then(|t| github_artifact_url(t, rev.number));
 
+        let title = format!("#{} {}", rev.number, rev.name);
         let mut section = div()
             .id(("artifact-detail", rev.number))
+            .role(Role::Group)
+            .aria_label(title.clone())
             .flex()
             .flex_col()
             .gap(SPACE_8)
@@ -273,7 +297,7 @@ impl Workbench {
                 div()
                     .ty(Ty::Heading)
                     .text_color(skin.ink(Ink::Text, fill))
-                    .child(rev.name.to_string()),
+                    .child(title),
             )
             .child(chips);
         if !meta_parts.is_empty() {
@@ -337,7 +361,7 @@ impl Workbench {
             }
         }
 
-        section.into_any_element()
+        section
     }
 
     fn artifact_versions_bar(
@@ -372,7 +396,7 @@ impl Workbench {
                 .child(
                     list.item(
                         ("artifact-history-retry", number),
-                        button("artifact-history-retry-btn", "Retry history", skin)
+                        button("artifact-history-retry-btn", "Retry History", skin)
                             .style(ButtonStyle::Quiet)
                             .on(on)
                             .on_click(cx.listener(move |a, _, _, cx| {
@@ -397,6 +421,11 @@ impl Workbench {
                         skin,
                         on,
                     ));
+                // When every revision shares a commit, the heading already identifies it.
+                let shared_commit = detail
+                    .versions
+                    .windows(2)
+                    .all(|pair| pair[0].commit_oid == pair[1].commit_oid);
                 let mut pills = div().flex().flex_wrap().gap(SPACE_4).w_full();
                 for v in &detail.versions {
                     let ver = v.version;
@@ -410,10 +439,17 @@ impl Workbench {
                     if m == CommitMatch::Current {
                         label.push_str(" · Current");
                     }
+                    let text = if shared_commit {
+                        format!("v{ver}")
+                    } else {
+                        label.clone()
+                    };
                     pills = pills.child(
                         list.item(
                             ("artifact-rev-btn", ver),
-                            button(("artifact-version-btn", ver), label, skin)
+                            button(("artifact-version-btn", ver), text, skin)
+                                .tooltip(label.clone())
+                                .a11y_label(label)
                                 .style(ButtonStyle::Quiet)
                                 .selected(selected)
                                 .on(on)
@@ -436,7 +472,7 @@ impl Workbench {
                     bar = bar.child(
                         list.item(
                             ("artifact-load-more", number),
-                            button("artifact-load-more-btn", "Load older revisions", skin)
+                            button("artifact-load-more-btn", "Load Older Revisions", skin)
                                 .style(ButtonStyle::Quiet)
                                 .on(on)
                                 .on_click(cx.listener(|a, _, _, cx| {
@@ -485,7 +521,7 @@ impl Workbench {
             let prev_ver = prev_rev.version;
             let comparing = self.artifacts.compare_previous;
             let label = if comparing {
-                format!("Show rendered v{}", rev.version.unwrap_or(0))
+                format!("Show Rendered v{}", rev.version.unwrap_or(0))
             } else {
                 format!("Compare with v{prev_ver}")
             };
@@ -709,9 +745,9 @@ impl Workbench {
         }
         if rev.body.is_some() {
             let label = if self.artifacts.show_html_source {
-                "Hide source"
+                "Hide Source"
             } else {
-                "View inert source"
+                "View Inert Source"
             };
             actions = actions.child(
                 list.item(

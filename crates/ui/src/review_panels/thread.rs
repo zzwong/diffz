@@ -4,8 +4,8 @@ use crate::{
     comment_editor::SlashMenu,
     design::{
         AnchorSlot, ButtonStyle, Modal, NoticeTone, PICKER_WIDTH, RADIUS_SM, Role as Ty, SPACE_4,
-        SPACE_8, SPACE_12, Suggestions, TEXT_PANE_MAX_HEIGHT, TypeStyle as _, button, empty,
-        floating, heading_path_chars, modal, notice, path_heading, path_room,
+        SPACE_8, SPACE_12, Suggestions, TypeStyle as _, button, empty, floating,
+        heading_path_chars, modal, notice, path_heading, path_room,
     },
     theme::{Ground, Ink},
 };
@@ -407,11 +407,9 @@ impl Workbench {
                 .when(self.thread_root.is_some(), |d| {
                     d.child(div().absolute().child(gpui_kit::base::TextSelectionLayer))
                 })
-                .when(!reading, |d| {
-                    d.max_h(TEXT_PANE_MAX_HEIGHT)
-                        .track_scroll(&self.thread_scroll)
-                        .overflow_y_scroll()
-                });
+                // Scroll messages with the form so the last reply isn't clipped
+                // in a second scroll region above the toolbar.
+                .flex_shrink_0();
             for group in groups {
                 let root = &comments[group.root];
                 let location = active.threads.location(root.root_id);

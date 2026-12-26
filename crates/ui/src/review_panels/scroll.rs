@@ -16,7 +16,7 @@ type RevealRequest = (WeakFocusHandle, u64);
 #[derive(Clone)]
 pub(crate) struct PanelList {
     pub(super) focus: FocusHandle,
-    pub(super) scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
     targets: Option<Targets>,
     page_changed: Rc<Cell<bool>>,
     pub(super) reveal: Rc<Cell<Option<RevealRequest>>>,
@@ -143,7 +143,7 @@ impl PanelList {
         target.as_ref().unwrap_or(&self.focus).focus(window, cx);
     }
 
-    pub(super) fn scroll_key(&self, key: &str, window: &mut Window, cx: &mut App) -> bool {
+    pub(crate) fn scroll_key(&self, key: &str, window: &mut Window, cx: &mut App) -> bool {
         let mut offset = self.scroll.offset();
         let viewport = self.scroll.bounds();
         let page = viewport.size.height * 0.8;
@@ -165,7 +165,7 @@ impl PanelList {
         true
     }
 
-    pub(super) fn item(&self, id: impl Into<ElementId>, control: impl IntoElement) -> PanelItem {
+    pub(crate) fn item(&self, id: impl Into<ElementId>, control: impl IntoElement) -> PanelItem {
         PanelItem {
             id: id.into(),
             destination: None,
@@ -235,7 +235,7 @@ enum Activation {
 }
 
 #[derive(IntoElement)]
-pub(super) struct PanelItem {
+pub(crate) struct PanelItem {
     id: ElementId,
     control: Control,
     list: PanelList,
@@ -245,7 +245,7 @@ pub(super) struct PanelItem {
 }
 
 impl PanelItem {
-    pub(super) fn navigation(mut self) -> Self {
+    pub(crate) fn navigation(mut self) -> Self {
         self.activation = Activation::Navigate;
         self
     }
@@ -257,7 +257,7 @@ impl PanelItem {
 
     /// Summary shortcuts and media prompts measure their own action, not
     /// the surrounding text or the entire picture.
-    pub(super) fn guarded_by_child(mut self) -> Self {
+    pub(crate) fn guarded_by_child(mut self) -> Self {
         self.activation = Activation::GuardedByChild;
         self
     }

@@ -79,6 +79,52 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
     }
 }
 
+/// A row can contain several tab stops. Follow a new keyboard stop, but
+/// leave wheel scrolling alone while focus stays put.
+#[derive(IntoElement)]
+pub(crate) struct RevealRow {
+    id: ElementId,
+    scroll: ScrollHandle,
+    row: AnyElement,
+}
+
+pub(crate) fn reveal_row(
+    id: impl Into<ElementId>,
+    scroll: &ScrollHandle,
+    row: impl IntoElement,
+) -> RevealRow {
+    RevealRow {
+        id: id.into(),
+        scroll: scroll.clone(),
+        row: row.into_any_element(),
+    }
+}
+
+impl RenderOnce for RevealRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = window.use_keyed_state(self.id, cx, |_, cx| {
+            (
+                cx.focus_handle(),
+                std::cell::Cell::new(None::<WeakFocusHandle>),
+            )
+        });
+        let (scope, previous) = state.read(cx);
+        let focus = window.focused(cx).filter(|f| scope.contains(f, window));
+        let old = previous.replace(focus.as_ref().map(FocusHandle::downgrade));
+        let reveal = window.last_input_was_keyboard()
+            && focus.is_some_and(|f| old.is_none_or(|old| old != f));
+        div()
+            .track_focus(scope)
+            .flex_shrink_0()
+            .child(self.row)
+            .when(reveal, |d| {
+                d.on_children_prepainted(move |bounds, w, _| {
+                    super::reveal_media_bounds(&self.scroll, bounds[0].dilate(SPACE_4), w);
+                })
+            })
+    }
+}
+
 /// Each edge touches a different ground. Offset the ring and gap onto just
 /// that side so even a theme with opposite light and dark grounds works.
 pub(crate) fn splitter_ring(skin: Skin, panel_left: bool) -> Vec<BoxShadow> {
@@ -319,6 +365,34 @@ pub fn icon_button(
     button.icon = Some(icon.into());
     button.a11y_label = Some(a11y_label.into());
     button
+}
+
+/// Leave room for Open File even at the narrowest inspector width.
+pub(crate) fn lens_comment_button(width: f32, skin: Skin) -> Button {
+    let comment = if width < 340. {
+        icon_button("lens-comment", AppIcon::MessageSquare, "Comment", skin)
+            .tooltip("Comment on this result")
+    } else {
+        button("lens-comment", "Comment", skin)
+    };
+    comment.style(ButtonStyle::Quiet)
+}
+
+/// Move within an ordered list without displacing the query or result actions.
+pub(crate) fn step_button(
+    id: &'static str,
+    forward: bool,
+    label: &'static str,
+    skin: Skin,
+) -> Button {
+    let arrow = if forward {
+        AppIcon::ArrowDown
+    } else {
+        AppIcon::ArrowUp
+    };
+    icon_button(id, Icon::new(arrow), label, skin)
+        .style(ButtonStyle::Quiet)
+        .tooltip(label)
 }
 
 impl Button {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::design::{
     ButtonStyle, FLOATING_MIN_WIDTH, NoticeTone, PICKER_WIDTH, Role as Ty, SPACE_8, SPACE_12,
-    TypeStyle, button, field, floating_span, floating_width, motion, notice,
+    TypeStyle, button, field, floating_span, floating_width, motion, notice, step_button,
 };
 use crate::theme::Ground;
 use gpui_kit::component::IconName;
@@ -53,8 +53,11 @@ impl Render for Workbench {
         {
             self.ensure_generated_paths_input(window, cx);
         }
+        if !self.quick_menu_valid() {
+            self.dismiss_quick_menu(window, cx);
+        }
         let covered = self.panel != Panel::None
-            || self.context_menu
+            || self.menu_open()
             || self.media.viewer.is_some()
             || self.home.customize_open;
         motion::covered(covered || self.files_peek.shown(), cx);
@@ -123,7 +126,8 @@ impl Render for Workbench {
                 .map_or((self.search_index, self.search_hits.len()), |d| {
                     (d.index, d.hits.len())
                 });
-            let count = find_count(self.find_field().read(cx).value().is_empty(), index, hits);
+            let empty = self.find_field().read(cx).value().is_empty();
+            let count = find_count(empty, index, hits);
             let mut find = field("find-field", "Find in diff", self.find_field(), skin)
                 .icon(IconName::Search)
                 .on(page);
@@ -137,26 +141,26 @@ impl Render for Workbench {
                     .py(SPACE_8)
                     .gap(SPACE_8)
                     .child(div().flex_1().min_w_0().max_w(PICKER_WIDTH).child(find))
-                    .child(
-                        button("prev-match", "Previous", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(page)
-                            .tooltip(format!(
-                                "Previous match · {}",
-                                crate::commands::display_key("shift-enter")
-                            ))
-                            .on_click(cx.listener(|a, _, _, c| a.navigate_hit(false, c))),
-                    )
-                    .child(
-                        button("next-match", "Next", skin)
-                            .style(ButtonStyle::Quiet)
-                            .on(page)
-                            .focus_handle(&self.find_next_focus)
-                            .tooltip(format!(
-                                "Next match · {}",
-                                crate::commands::display_key("enter")
-                            ))
-                            .on_click(cx.listener(|a, _, _, c| a.navigate_hit(true, c))),
+                    .children(
+                        [
+                            ("prev-match", false, "Previous match", "shift-enter"),
+                            ("next-match", true, "Next match", "enter"),
+                        ]
+                        .map(|(id, forward, label, key)| {
+                            step_button(id, forward, label, skin)
+                                .on(page)
+                                .when(forward, |b| b.focus_handle(&self.find_next_focus))
+                                .tooltip(format!("{label} · {}", crate::commands::display_key(key)))
+                                .when(hits == 0, |b| {
+                                    b.disabled(if empty {
+                                        "Enter text to find a match."
+                                    } else {
+                                        "No matches in the loaded diff."
+                                    })
+                                    .reason_in_tooltip()
+                                })
+                                .on_click(cx.listener(move |a, _, _, c| a.navigate_hit(forward, c)))
+                        }),
                     ),
             );
         }
@@ -680,6 +684,7 @@ impl Render for Workbench {
         } else if self.panel != Panel::None && review_dock.is_none() {
             root = root.child(self.panel_view(window, cx));
         }
+        root = root.children(self.quick_menu_view(cx));
         if let Some(viewer) = self.image_viewer(window, cx) {
             root = root.child(viewer);
         }

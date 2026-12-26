@@ -543,7 +543,12 @@ pub(crate) fn picture_pair_overlay(
 }
 
 /// A standalone picture has no comparison side or side-switching shortcut.
-pub(crate) fn picture_overlay(name: &str, picture: PicturePreview, skin: Skin) -> Overlay {
+pub(crate) fn picture_overlay(
+    name: &str,
+    picture: PicturePreview,
+    skin: Skin,
+    configure: impl FnOnce(Overlay) -> Overlay,
+) -> StillViewer {
     let facts = picture.facts;
     let detail = picture.note.chip().map(|label| match picture.note {
         PreviewNote::Reduced { .. } => format!("{label} · {} × {}", facts.width, facts.height),
@@ -555,40 +560,27 @@ pub(crate) fn picture_overlay(name: &str, picture: PicturePreview, skin: Skin) -
         skin,
         Ground::Raised,
     );
-    fill_overlay("picture-viewer", name.to_owned(), skin)
-        .child(
-            div()
-                .id("viewer-image")
-                .role(Role::Image)
-                .aria_label(picture.label(&format!(
-                    "{name}, {} by {} pixels",
-                    facts.width, facts.height
-                )))
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .p(SPACE_12)
-                .rounded(RADIUS_MD)
-                .bg(skin.ground(Ground::Base))
-                .border_1()
-                .border_color(skin.border)
-                .child(picture.surface(skin))
-                .test_support(),
-        )
-        .footer(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(SPACE_12)
-                .when_some(detail, |d, text| {
-                    d.child(
-                        crate::design::note("picture-detail", text, skin, Ground::Raised)
-                            .test_support(),
-                    )
-                })
-                .child(keys),
-        )
+    StillViewer {
+        overlay: configure(fill_overlay("picture-viewer", name.to_owned(), skin)),
+        label: picture.label(&format!(
+            "{name}, {} by {} pixels",
+            facts.width, facts.height
+        )),
+        surface: picture.surface(skin),
+        footer: div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(SPACE_12)
+            .when_some(detail, |d, text| {
+                d.child(
+                    crate::design::note("picture-detail", text, skin, Ground::Raised)
+                        .test_support(),
+                )
+            })
+            .child(keys)
+            .into_any_element(),
+    }
 }
 
 #[cfg(test)]

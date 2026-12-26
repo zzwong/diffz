@@ -3,7 +3,9 @@
 //! Textures follow rex-ox's `images.rs` at 62522270: BGRA pixels with a replicated border.
 mod description;
 mod mat;
+mod zoom;
 pub(crate) use description::*;
+pub(crate) use zoom::StillViewer;
 
 use super::controls::{ClickHandler, Shown, focus_ring, tab_stop};
 use super::frames::{
@@ -271,18 +273,29 @@ pub(crate) struct ViewerAtlas(pub Rc<dyn Fn(&RenderImage) -> bool>);
 #[cfg(test)]
 impl Global for ViewerAtlas {}
 
-impl RenderOnce for ImageSurface {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl ImageSurface {
+    fn render_at(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        paint: impl FnOnce(Self, Bounds<Pixels>, &mut Window) -> bool + 'static,
+    ) -> Div {
         #[cfg(test)]
         if self.fill
             && let Some(atlas) = cx.try_global::<ViewerAtlas>()
         {
             let accepts = atlas.0.clone();
             return self.render_with(window, cx, move |surface, bounds, window| {
-                accepts(&surface.image) && paint_fitted(surface, bounds, window)
+                accepts(&surface.image) && paint(surface, bounds, window)
             });
         }
-        self.render_with(window, cx, paint_fitted)
+        self.render_with(window, cx, paint)
+    }
+}
+
+impl RenderOnce for ImageSurface {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_at(window, cx, paint_fitted)
     }
 }
 

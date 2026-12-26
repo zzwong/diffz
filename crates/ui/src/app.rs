@@ -202,12 +202,15 @@ pub(crate) struct ThemeEntry {
 #[derive(Clone, Copy)]
 pub(crate) struct PanelWidths {
     pub files: f32,
+    pub(crate) files_resized: bool,
     pub overview: f32,
 }
 
 impl PanelWidths {
+    pub(crate) const DEFAULT_FILES: f32 = 282.;
     const DEFAULT: Self = Self {
-        files: 282.,
+        files: Self::DEFAULT_FILES,
+        files_resized: false,
         overview: 400.,
     };
 }
@@ -310,6 +313,7 @@ pub(crate) struct Workbench {
     /// What the context panel shows. A review that lacks it shows Description instead.
     pub context_kind: crate::review_panels::ContextKind,
     pub context_menu: bool,
+    pub(crate) quick_menu: Option<crate::reader::QuickMenu>,
     pub context_anchor: crate::design::AnchorSlot,
     pub context_menu_focus: FocusHandle,
     pub context_selector: FocusHandle,
@@ -329,7 +333,9 @@ pub(crate) struct Workbench {
     pub releases_pending: Option<Cancellation>,
     pub(crate) approvals: Option<ApprovalsView>,
     pub gesture: crate::scrolling::GestureState,
-    pub export_context: Option<ContextExport>,
+    pub export_context: Option<Rc<ContextExport>>,
+    pub export_error: Option<String>,
+    pub exporting: bool,
     pub outbox: Vec<OutboxEntry>,
     pub recent: Vec<RecentSession>,
     recent_write: Option<smol::channel::Sender<()>>,
@@ -368,6 +374,7 @@ pub(crate) struct Workbench {
     view_error: Option<String>,
     pub browser: FileBrowserState,
     pub panel_focus: FocusHandle,
+    pub dialog_list: crate::review_panels::PanelList,
     pub scope_focus: FocusHandle,
     pub(crate) focus_diff_after_install: bool,
     pub return_focus: Option<FocusHandle>,
@@ -463,7 +470,27 @@ impl Workbench {
         let export_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("New .json file, as an absolute path")
         });
+        let report_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/report.json"));
         let mut subscriptions = vec![];
+        subscriptions.push(cx.subscribe(
+            &report_input,
+            |this: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.report.path_changed(input.read(cx).value().trim());
+                    cx.notify();
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &export_input,
+            |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.export_error = None;
+                    cx.notify();
+                }
+            },
+        ));
         subscriptions.push(cx.subscribe(
             &palette_input,
             |this: &mut Self, _, event: &InputEvent, cx| {
@@ -647,8 +674,7 @@ impl Workbench {
             summary_input,
             export_input,
             report_jump_focus: cx.focus_handle().tab_stop(true),
-            report_input: cx
-                .new(|cx| InputState::new(window, cx).placeholder("/path/to/report.json")),
+            report_input,
             report: Default::default(),
             diff_focus: cx.focus_handle().tab_stop(true),
             inline_focus: Default::default(),
@@ -717,6 +743,7 @@ impl Workbench {
             reviewed_focus: cx.focus_handle(),
             context_kind: Default::default(),
             context_menu: false,
+            quick_menu: None,
             context_anchor: crate::design::AnchorSlot::new(),
             context_menu_focus: cx.focus_handle(),
             context_selector: cx.focus_handle(),
@@ -733,6 +760,8 @@ impl Workbench {
             approvals: None,
             gesture: Default::default(),
             export_context: None,
+            export_error: None,
+            exporting: false,
             outbox: vec![],
             recent: vec![],
             recent_write: None,
@@ -770,6 +799,7 @@ impl Workbench {
                 cx.focus_handle().tab_stop(true),
             ),
             panel_focus: cx.focus_handle().tab_stop(false),
+            dialog_list: crate::review_panels::PanelList::new(cx),
             scope_focus: cx.focus_handle().tab_stop(true),
             focus_diff_after_install: false,
             return_focus: None,
@@ -996,16 +1026,23 @@ impl Workbench {
         })
         .detach();
     }
+    pub(crate) fn export_selection(&self) -> Option<SourceSelection> {
+        // Stepping to a marker sets a caret, not a source range.
+        self.viewport
+            .as_ref()?
+            .borrow()
+            .selection
+            .as_ref()
+            .filter(|s| s.start != s.end)
+            .cloned()
+    }
+
     pub fn begin_export(&mut self, cx: &mut Context<Self>) {
         if self.scoped() {
             return;
         }
         let Some(a) = &self.active else { return };
-        let s = self
-            .viewport
-            .as_ref()
-            .and_then(|v| v.borrow().selection.clone());
-        let Some(selection) = s else {
+        let Some(selection) = self.export_selection() else {
             self.status =
                 "Source text must be selected first. An export never pulls in a whole repository on its own."
                     .into();
@@ -1013,15 +1050,15 @@ impl Workbench {
         };
         match ContextExport::from_drafts(&a.snapshot, selection, &a.drafts) {
             Ok(c) => {
-                self.export_context = Some(c);
                 self.set_panel(Panel::Export);
+                self.export_context = Some(Rc::new(c));
             }
             Err(e) => self.status = e,
         }
         cx.notify();
     }
-    pub fn export(&mut self, cx: &mut Context<Self>) {
-        if self.scoped() {
+    pub fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scoped() || self.panel != Panel::Export || self.exporting {
             return;
         }
         let Some(context) = self.export_context.clone() else {
@@ -1029,24 +1066,40 @@ impl Workbench {
         };
         let path = PathBuf::from(self.export_input.read(cx).value().as_ref());
         if !path.is_absolute() {
-            self.status =
-                "Pick an absolute path for a brand-new file; no existing file gets overwritten."
-                    .into();
+            self.export_error = Some(
+                "Enter an absolute path for a new file. Existing files are never overwritten."
+                    .into(),
+            );
+            cx.notify();
             return;
         }
         let services = self.services.clone();
-        cx.spawn(async move |this, cx| {
+        self.exporting = true;
+        self.export_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let payload = (*context).clone();
+            let destination = path.clone();
             let r = cx
-                .background_spawn(async move { services.export(context, path) })
+                .background_spawn(async move { services.export(payload, destination) })
                 .await;
-            let _ = this.update(cx, |app, cx| {
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.exporting = false;
+                // Writing can finish after dismissal or after the path changed.
+                let current = app
+                    .export_context
+                    .as_ref()
+                    .is_some_and(|c| Rc::ptr_eq(c, &context))
+                    && path == std::path::Path::new(app.export_input.read(cx).value().as_ref());
                 match r {
                     Ok(()) => {
+                        if current {
+                            app.command(commands::Command::Cancel, w, cx);
+                        }
                         app.status =
-                            "Context export finished locally, with no agent and no network request."
-                                .into();
-                        app.set_panel(Panel::None);
+                            "Context exported locally. Nothing was sent over the network.".into();
                     }
+                    Err(e) if current => app.export_error = Some(e.message),
                     Err(e) => app.status = e.message,
                 }
                 cx.notify();
@@ -1458,6 +1511,8 @@ mod links_test;
 mod media_test;
 #[cfg(test)]
 mod motion_test;
+#[cfg(test)]
+mod panels_test;
 #[cfg(test)]
 mod progress_test;
 #[cfg(test)]

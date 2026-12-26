@@ -37,7 +37,6 @@ impl Workbench {
 
     pub(crate) fn show_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_panel(Panel::Themes);
-        self.panel_focus.focus(window, cx);
         self.themes = self
             .registry
             .themes()
@@ -49,20 +48,8 @@ impl Workbench {
             })
             .collect();
         self.appearance_scroll = ScrollHandle::new();
-        self.appearance_layout = None;
         self.appearance_generation += 1;
-        self.appearance_index = self
-            .settings
-            .theme
-            .as_deref()
-            .and_then(|reference| {
-                self.themes
-                    .iter()
-                    .position(|entry| entry.reference == reference)
-                    .map(|index| index + Self::INSTALLED_START)
-            })
-            .unwrap_or(Self::BUILTIN_START + usize::from(!self.dark));
-        cx.notify();
+        self.jump_appearance(2, window, cx);
     }
 
     // Each section heading is a child of the scroll body, but not a choice.
@@ -72,6 +59,54 @@ impl Workbench {
             + usize::from(index >= Self::MOTION_START)
             + usize::from(index >= Self::BUILTIN_START)
             + usize::from(index >= Self::INSTALLED_START)
+    }
+
+    pub(crate) const APPEARANCE_STARTS: [usize; 3] = [0, Self::MOTION_START, Self::BUILTIN_START];
+
+    /// The shortcuts name the saved choices, not the moving cursor.
+    pub(crate) fn appearance_sections(&self) -> [(&'static str, &str, usize); 3] {
+        let icon = Self::ICON_CHOICES
+            .iter()
+            .position(|(mode, ..)| *mode == self.settings.file_icon_color)
+            .unwrap_or(1);
+        let pace = motion::CHOICES
+            .iter()
+            .position(|(mode, _)| *mode == self.settings.motion)
+            .unwrap_or(0);
+        let (theme, index) = self
+            .themes
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| Some(&entry.reference) == self.settings.theme.as_ref())
+            .map(|(i, entry)| (entry.name.as_str(), Self::INSTALLED_START + i))
+            .unwrap_or(if self.dark {
+                ("Built-in dark", Self::BUILTIN_START)
+            } else {
+                ("Built-in light", Self::BUILTIN_START + 1)
+            });
+        [
+            ("File icons", Self::ICON_CHOICES[icon].1, icon),
+            ("Motion", motion::CHOICES[pace].1, Self::MOTION_START + pace),
+            ("Themes", theme, index),
+        ]
+    }
+
+    pub(crate) fn jump_appearance(
+        &mut self,
+        section: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.appearance_index = self.appearance_sections()[section].2;
+        self.panel_focus.focus(window, cx);
+        self.appearance_layout = Some((window.viewport_size(), true));
+        if self.appearance_index >= Self::INSTALLED_START {
+            self.reveal_appearance();
+        } else {
+            self.appearance_scroll
+                .scroll_to_top_of_item(Self::appearance_item(Self::APPEARANCE_STARTS[section]) - 1);
+        }
+        cx.notify();
     }
 
     pub(crate) fn reveal_appearance(&self) {
@@ -393,6 +428,8 @@ mod tests {
             });
             w.render_frame(c);
             w.simulate_next_frame(c);
+            w.click(("appearance-section", 0usize), c);
+            w.render_frame(c);
             let scroll = &view.read(c).appearance_scroll;
             scroll
                 .bounds_for_item(Workbench::appearance_item(2))
@@ -540,6 +577,47 @@ mod tests {
                 let a = view.read(c);
                 assert_eq!(a.settings.theme.as_deref(), Some("Sample 26"));
                 assert!(a.diff_focus.is_focused(w));
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn appearance_shortcuts_reveal_each_section_without_applying_it(cx: &mut TestAppContext) {
+        let (view, cx) = rooted_workbench(cx);
+        cx.simulate_resize(size(px(640.), px(560.)));
+        cx.update(|w, c| {
+            view.update(c, |a, c| {
+                a.command(Command::Themes, w, c);
+                a.themes = sample_themes(20);
+            });
+            w.render_frame(c);
+            w.press("end", c);
+            w.click(("appearance-section", 1usize), c);
+        });
+        for (keys, section) in [
+            (None, 1),
+            (Some("left"), 0),
+            (Some("left"), 2),
+            (Some("right"), 0),
+        ] {
+            if let Some(keys) = keys {
+                cx.simulate_keystrokes(keys);
+            }
+            cx.update(|w, c| {
+                w.render_frame(c);
+                let a = view.read(c);
+                assert!(a.panel_focus.is_focused(w));
+                assert_eq!(a.appearance_index, a.appearance_sections()[section].2);
+                assert!(w.find(("appearance", a.appearance_index)).visible());
+                let heading = a
+                    .appearance_scroll
+                    .bounds_for_item(
+                        Workbench::appearance_item(Workbench::APPEARANCE_STARTS[section]) - 1,
+                    )
+                    .unwrap()
+                    + a.appearance_scroll.offset();
+                assert_eq!(heading.intersect(&a.appearance_scroll.bounds()), heading);
+                assert_eq!(a.settings.file_icon_color, FileIconColor::Selected);
             });
         }
     }

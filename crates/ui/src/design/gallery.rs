@@ -7,7 +7,7 @@ use crate::theme::{Ground, Ink, Skin, Tone, code_font, ui_font};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
     IconName,
-    input::{InputState, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
 };
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
@@ -94,6 +94,8 @@ pub struct Gallery {
     find: Entity<InputState>,
     long: Entity<InputState>,
     picker_query: Entity<InputState>,
+    picker_cursor: usize,
+    decision: usize,
     draft: Entity<TextareaState>,
     draft_focus: Entity<TextareaState>,
     draft_read_only: Entity<TextareaState>,
@@ -218,6 +220,14 @@ impl Gallery {
             });
         })
         .detach();
+        let picker_query = input("Search pages…", "", window, cx);
+        cx.subscribe(&picker_query, |g, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                g.picker_cursor = 0;
+                cx.notify();
+            }
+        })
+        .detach();
         let still_focus = std::array::from_fn(|_| cx.focus_handle());
         let copy_focus = std::array::from_fn(|_| cx.focus_handle());
         let posters = std::array::from_fn(|index| {
@@ -290,7 +300,9 @@ impl Gallery {
                 window,
                 cx,
             ),
-            picker_query: input("Search commands…", "", window, cx),
+            picker_query,
+            picker_cursor: 0,
+            decision: 1,
             draft: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(4)
@@ -388,7 +400,18 @@ impl Gallery {
     fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
         self.modal_return = window.focused(cx);
         self.modal = Some(modal);
-        self.modal_focus.focus(window, cx);
+        match modal {
+            Modal::Picker => {
+                self.picker_cursor = 0;
+                self.picker_query
+                    .update(cx, |q, c| q.set_value("", window, c));
+                self.picker_query
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            Modal::Sheet => self.modal_focus.focus(window, cx),
+        }
         cx.notify();
     }
 
@@ -411,7 +434,7 @@ impl Gallery {
     }
 }
 
-/// One state of a block: its name and a note on the left, the block on the right.
+/// Move the specimen below its label before even a paired media sample gets squeezed.
 fn specimen(
     label: impl Into<SharedString>,
     note: Option<&str>,
@@ -425,8 +448,10 @@ fn specimen(
         .px(SPACE_12)
         .py(SPACE_12)
         .flex()
+        .flex_wrap()
         .items_start()
-        .gap(SPACE_16)
+        .gap_x(SPACE_16)
+        .gap_y(SPACE_8)
         .child(
             div()
                 .w(LABEL_WIDTH)
@@ -452,6 +477,8 @@ fn specimen(
         .child(
             div()
                 .flex_1()
+                .flex_basis(MEDIA_STACK_BELOW)
+                .max_w_full()
                 .min_w_0()
                 .min_h(CONTROL_HEIGHT)
                 .flex()
@@ -501,6 +528,22 @@ fn sample_list(skin: Skin, rows: impl IntoIterator<Item = impl IntoElement>) -> 
 }
 
 impl Gallery {
+    fn live_block(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        count: Option<String>,
+        skin: Skin,
+        rows: Vec<Div>,
+    ) -> Div {
+        let rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| div().child(reveal_row((id, index), &self.scroll, row)))
+            .collect();
+        block(id, title, count, skin, rows)
+    }
+
     fn controls(&mut self, cx: &mut Context<Self>) -> Vec<Div> {
         let skin = self.skin();
         let on = Ground::Raised;
@@ -524,7 +567,7 @@ impl Gallery {
         let reason_to_status = Self::act(cx, |g, reason: Option<SharedString>, _, _| {
             g.reason = reason;
         });
-        let buttons = block(
+        let buttons = self.live_block(
             "buttons",
             "Button",
             Some("5 styles".into()),
@@ -677,7 +720,7 @@ impl Gallery {
                 Segment::new("Resolved"),
             ]
         };
-        let segments = block(
+        let segments = self.live_block(
             "segmented",
             "Segmented",
             None,
@@ -722,7 +765,7 @@ impl Gallery {
         );
 
         let flip = Self::act(cx, |g, on: bool, _, _| g.switch_on = on);
-        let toggles = block(
+        let toggles = self.live_block(
             "toggle",
             "Toggle",
             None,
@@ -768,7 +811,7 @@ impl Gallery {
             ],
         );
 
-        let keys = block(
+        let keys = self.live_block(
             "keys",
             "Keycap and key hints",
             None,
@@ -913,7 +956,7 @@ impl Gallery {
             )],
         );
 
-        let fields = block(
+        let fields = self.live_block(
             "fields",
             "Field",
             None,
@@ -952,7 +995,7 @@ impl Gallery {
             ],
         );
 
-        let areas = block(
+        let areas = self.live_block(
             "text-area",
             "Text area and pane",
             None,
@@ -1006,7 +1049,7 @@ impl Gallery {
         let pick_size = Self::act(cx, |g, (columns, rows): (usize, usize), _, _| {
             g.grid_size = (columns, rows)
         });
-        let grids = block(
+        let grids = self.live_block(
             "size-grid",
             "Size grid and number field",
             None,
@@ -1042,7 +1085,7 @@ impl Gallery {
         );
 
         let open = Self::act(cx, |g, open: bool, _, _| g.expanded = open);
-        let disclosures = block(
+        let disclosures = self.live_block(
             "disclosure",
             "Disclosure",
             None,
@@ -1403,10 +1446,10 @@ impl Gallery {
         );
         let mut list = states;
         list.push(live);
-        let rows = block("list-row", "List row", None, skin, list);
+        let rows = self.live_block("list-row", "List row", None, skin, list);
 
         let flip = Self::act(cx, |g, on: bool, _, _| g.switch_on = on);
-        let containers = block(
+        let containers = self.live_block(
             "containers",
             "Section label, section heading, card and row",
             None,
@@ -1689,7 +1732,7 @@ impl Gallery {
         let lrow = |id: &'static str, title: &'static str| {
             list_row(id, title, skin).on(on).on_click(|_, _, _| {})
         };
-        let overview = block(
+        let overview = self.live_block(
             "lens-overview",
             "Lens overview",
             None,
@@ -1704,12 +1747,11 @@ impl Gallery {
                     sample_list(
                         skin,
                         [
-                            lrow("lens-nav-overview", "Review overview").opens(),
+                            lrow("lens-nav-overview", "Review overview"),
                             lrow("lens-nav-permissions", "Permissions")
-                                .detail("1 line widens what an agent or workflow may do")
-                                .opens(),
-                            lrow("lens-nav-noise", "Noise").detail("2 folded").opens(),
-                            lrow("lens-nav-settings", "Manage Lenses").opens(),
+                                .lens_summary("1 line widens what an agent or workflow may do"),
+                            lrow("lens-nav-noise", "Noise").lens_summary("2 folded"),
+                            lrow("lens-nav-settings", "Manage Lenses"),
                         ],
                     ),
                 ),
@@ -1720,9 +1762,8 @@ impl Gallery {
                     sample_list(
                         skin,
                         [lrow("lens-nav-hover", "Moved code")
-                            .detail("3 moved lines")
-                            .shown(Shown::Hover)
-                            .opens()],
+                            .lens_summary("3 moved lines")
+                            .shown(Shown::Hover)],
                     ),
                 ),
                 specimen(
@@ -1732,10 +1773,9 @@ impl Gallery {
                     sample_list(
                         skin,
                         [lrow("lens-nav-current-cursor", "Dependencies")
-                            .detail("2 added, 1 changed, 0 removed")
+                            .lens_summary("2 added, 1 changed, 0 removed")
                             .current(true)
-                            .cursor(true)
-                            .opens()],
+                            .cursor(true)],
                     ),
                 ),
                 specimen(
@@ -1745,8 +1785,7 @@ impl Gallery {
                     sample_list(
                         skin,
                         [lrow("lens-nav-zero", "Permissions")
-                            .detail("No line widens what an agent or workflow may do")
-                            .opens()],
+                            .lens_summary("No line widens what an agent or workflow may do")],
                     ),
                 ),
                 specimen(
@@ -1759,17 +1798,15 @@ impl Gallery {
                         skin,
                         [
                             lrow("lens-nav-incomplete", "Dependencies")
-                                .detail("Cargo.lock: Both revisions are needed.")
-                                .opens(),
+                                .lens_summary("Cargo.lock: Both revisions are needed."),
                             lrow("lens-nav-failed", "Public API")
-                                .detail("src/lib.rs: The file is binary.")
-                                .opens(),
+                                .lens_summary("src/lib.rs: The file is binary."),
                         ],
                     ),
                 ),
             ],
         );
-        let manage = block(
+        let manage = self.live_block(
             "lens-manage",
             "Manage Lenses",
             None,
@@ -1783,13 +1820,13 @@ impl Gallery {
                         skin,
                         [
                             lrow("lens-settings-permissions", "Permissions")
-                                .detail(
+                                .wrapped_detail(
                                     "Only changed lines are checked. Repository settings may restrict access.",
                                 )
                                 .checked(true)
                                 .tail("On"),
                             lrow("lens-settings-noise", "Noise")
-                                .detail(
+                                .wrapped_detail(
                                     "Generated files, lockfiles and whitespace changes. Text rules can miss meaningful spacing.",
                                 )
                                 .checked(false)
@@ -1869,7 +1906,7 @@ impl Gallery {
                     ),
             )],
         );
-        let unavailable = block(
+        let unavailable = self.live_block(
             "lens-unavailable",
             "Unavailable comparison",
             None,
@@ -1913,7 +1950,52 @@ impl Gallery {
                 ),
             ],
         );
-        vec![overview, manage, permissions, unavailable]
+        let signature =
+            "pub fn open_with_options(path: &Path, options: OpenOptions) -> Result<File, Error>";
+        let api = self.live_block(
+            "lens-api",
+            "Public API",
+            None,
+            skin,
+            vec![specimen(
+                "Added function",
+                Some("At the narrowest panel width the full signature wraps and Comment uses an icon."),
+                skin,
+                div()
+                    .w_full()
+                    .max_w(px(280.))
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_8)
+                    .bg(skin.surface)
+                    .px(SPACE_16)
+                    .py(SPACE_8)
+                    .rounded(RADIUS_MD)
+                    .child(signature_card(
+                        "lens-signature",
+                        format!("New signature: {signature}"),
+                        vec![(signature.into(), true)],
+                        skin.added,
+                        skin,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(SPACE_4)
+                            .ty(Role::Caption)
+                            .child(step_button("lens-prev", false, "Previous result", skin))
+                            .child(step_button("lens-next", true, "Next result", skin))
+                            .child("New 1500")
+                            .child(lens_comment_button(280., skin))
+                            .child(
+                                button("lens-open", "Open File", skin).style(ButtonStyle::Quiet),
+                            ),
+                    ),
+            )],
+        );
+        vec![overview, manage, permissions, unavailable, api]
     }
 
     fn reveal_sample(&self, anchor: &AnchorSlot, cx: &mut Context<Self>) {
@@ -2047,7 +2129,7 @@ impl Gallery {
             g.panel_kind = 0;
             g.title_button.focus(window, cx);
         });
-        let headers = block(
+        let headers = self.live_block(
             "panel-header",
             "Panel header",
             None,
@@ -2124,6 +2206,15 @@ impl Gallery {
                         ),
                 ),
                 specimen(
+                    "Setting shortcuts",
+                    Some("Appearance keeps the saved values above the scrolling choices."),
+                    skin,
+                    div().flex().gap(SPACE_8).w_full().children(
+                        [("File icons", "Selected"), ("Motion", "Snappy"), ("Themes", "Built-in dark")]
+                            .map(|(label, value)| summary_cell(label, label, value, skin, on, |_, _, _| {})),
+                    ),
+                ),
+                specimen(
                     "Hosted title",
                     Some("The title wraps around the arrow and keeps the review number."),
                     skin,
@@ -2190,7 +2281,7 @@ impl Gallery {
         let open_menu = Self::act(cx, |g, _: (), window, cx| {
             g.open_menu(MenuAt::Inline, window, cx)
         });
-        let overlays = block(
+        let overlays = self.live_block(
             "overlay",
             "Overlay and menu",
             None,
@@ -2249,7 +2340,7 @@ impl Gallery {
             ],
         );
 
-        let notices = block(
+        let notices = self.live_block(
             "notices",
             "Notice and empty",
             None,
@@ -2308,7 +2399,7 @@ impl Gallery {
                 ),
             ],
         );
-        let tooltips = block(
+        let tooltips = self.live_block(
             "tooltip",
             "Tooltip",
             None,
@@ -2455,6 +2546,7 @@ impl Gallery {
         families.extend(SPECIMEN_FAMILIES.into_iter().filter(|f| *f != interface));
         let column = |family: &'static str, sample: &'static str| {
             div()
+                .max_w_full()
                 .flex()
                 .flex_col()
                 .gap(SPACE_2)
@@ -2677,7 +2769,8 @@ impl Gallery {
         let skin = self.skin();
         div()
             .id("gallery-footer")
-            .h(BAR_HEIGHT)
+            .min_h(BAR_HEIGHT)
+            .py(SPACE_4)
             .flex_shrink_0()
             .px(SPACE_20)
             .flex()
@@ -2686,17 +2779,16 @@ impl Gallery {
             .border_t_1()
             .border_color(skin.border)
             .bg(skin.surface)
-            .child(key_hints(
-                "gallery-keys",
-                &[
-                    ("Tab", "Next control"),
-                    ("←→", "Change a choice"),
-                    ("Esc", "Close"),
-                ],
-                "Press the focused control",
-                skin,
-                Ground::Surface,
-            ))
+            .child(
+                key_hints(
+                    "gallery-keys",
+                    &[("Tab", "Next control"), ("←→", "Choose"), ("Esc", "Close")],
+                    "Activate",
+                    skin,
+                    Ground::Surface,
+                )
+                .test_support(),
+            )
             .child(div().flex_1())
             .when_some(self.reason.clone(), |d, reason| {
                 d.child(
@@ -2712,12 +2804,26 @@ impl Gallery {
             .children(edge)
     }
 
+    fn page_matches(&self, cx: &App) -> Vec<(usize, diffz_core::fuzzy::Match)> {
+        diffz_core::fuzzy::rank(
+            &self.picker_query.read(cx).value(),
+            Page::ALL.map(Page::label),
+        )
+    }
+
+    fn choose_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.focus.focus(window, cx);
+        self.pick_page(page, window, cx);
+        cx.notify();
+    }
+
     fn modal_overlay(&mut self, modal: Modal, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let on = Ground::Raised;
         let close = Self::act(cx, |g, _: (), _, _| g.modal = None);
         let title = match modal {
-            Modal::Picker => "Commands",
+            Modal::Picker => "Gallery pages",
             Modal::Sheet => "Review preview",
         };
         let overlay = super::modal("gallery-modal", title, modal, skin)
@@ -2725,62 +2831,64 @@ impl Gallery {
             .return_focus(self.modal_return.clone())
             .on_dismiss(move |window, cx| close((), window, cx));
         match modal {
-            Modal::Picker => overlay
-                .child(
-                    field("picker-field", "Search commands", &self.picker_query, skin)
-                        .icon(IconName::Search)
-                        .on(on),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_2)
-                        .child(section_label("picker-recent", "Recent", skin, on))
-                        .child(
-                            list_row("picker-0", "Toggle file tree", skin)
-                                .on(on)
-                                .pickable()
-                                .cursor(true)
-                                .key("Ctrl+B")
-                                .on_click(|_, _, _| {}),
-                        )
-                        .child(
-                            list_row("picker-1", "Toggle split layout", skin)
-                                .on(on)
-                                .pickable()
-                                .key("Ctrl+\\")
-                                .on_click(|_, _, _| {}),
-                        )
-                        .child(section_label("picker-all", "All commands", skin, on))
-                        .child(
-                            list_row("picker-2", "Change theme", skin)
-                                .on(on)
-                                .pickable()
-                                .opens()
-                                .on_click(|_, _, _| {}),
-                        )
-                        .child(
-                            list_row("picker-3", "Publish review", skin)
-                                .on(on)
-                                .pickable()
-                                .disabled("Sign in to GitHub to publish."),
-                        ),
-                )
-                .footer(key_hints(
-                    "picker-keys",
-                    &[("↑↓", "Move"), ("Esc", "Close")],
-                    "Run command",
-                    skin,
-                    on,
-                ))
-                .into_any_element(),
+            Modal::Picker => {
+                let hits = self.page_matches(cx);
+                let query = div()
+                    .child(
+                        field("picker-field", "Search pages", &self.picker_query, skin)
+                            .icon(IconName::Search)
+                            .on(on),
+                    )
+                    .capture_key_down(cx.listener(|g, event: &KeyDownEvent, window, cx| {
+                        let hits = g.page_matches(cx);
+                        match event.keystroke.key.as_str() {
+                            "up" => g.picker_cursor = g.picker_cursor.saturating_sub(1),
+                            "down" => {
+                                g.picker_cursor =
+                                    (g.picker_cursor + 1).min(hits.len().saturating_sub(1))
+                            }
+                            "enter" => {
+                                if let Some((index, _)) = hits.get(g.picker_cursor) {
+                                    g.choose_page(Page::ALL[*index], window, cx);
+                                }
+                            }
+                            _ => return,
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }));
+                overlay
+                    .child(query)
+                    .when(hits.is_empty(), |o| {
+                        o.child(empty("no-pages", "No matching pages.", skin, on))
+                    })
+                    .children(hits.into_iter().enumerate().map(|(i, (index, hit))| {
+                        let page = Page::ALL[index];
+                        list_row(("picker-page", index), page.label(), skin)
+                            .on(on)
+                            .pickable()
+                            .matches(hit.ranges)
+                            .checked(self.page == page)
+                            .cursor(self.picker_cursor == i)
+                            .arrow_driven()
+                            .on_click(cx.listener(move |g, _, w, c| g.choose_page(page, w, c)))
+                    }))
+                    .footer(key_hints(
+                        "picker-keys",
+                        &[("↑↓", "Move"), ("Esc", "Close")],
+                        "Open page",
+                        skin,
+                        on,
+                    ))
+                    .into_any_element()
+            }
             Modal::Sheet => overlay
                 .child(
                     notice(
                         "sheet-notice",
                         NoticeTone::Accent,
-                        "2 comments and 1 approval will be sent.",
+                        "This is a sample review. Nothing will be sent.",
                         skin,
                     )
                     .on(on),
@@ -2806,9 +2914,9 @@ impl Gallery {
                                         Segment::new("Approve"),
                                         Segment::new("Request Changes"),
                                     ])
-                                    .chosen(1)
+                                    .chosen(self.decision)
                                     .on(on)
-                                    .on_pick(|_, _, _| {}),
+                                    .on_pick(Self::act(cx, |g, ix, _, _| g.decision = ix)),
                             ),
                         ),
                 )
@@ -2818,14 +2926,17 @@ impl Gallery {
                         .items_center()
                         .justify_end()
                         .gap(SPACE_8)
-                        .child(button("sheet-cancel", "Cancel", skin).on(on).on_click({
-                            let close = Self::act(cx, |g, _: (), _, _| g.modal = None);
-                            move |_, window, cx| close((), window, cx)
-                        }))
                         .child(
-                            button("sheet-send", "Publish Review", skin)
+                            button("sheet-done", "Done", skin)
                                 .style(ButtonStyle::Primary)
-                                .on(on),
+                                .on(on)
+                                .on_click(cx.listener(|g, _, w, c| {
+                                    g.modal = None;
+                                    if let Some(opener) = g.modal_return.take() {
+                                        opener.focus(w, c);
+                                    }
+                                    c.notify();
+                                })),
                         ),
                 )
                 .into_any_element(),
@@ -3053,6 +3164,74 @@ fn a_hidden_motion_choice_reveals_and_changes_on_the_first_press(cx: &mut TestAp
 
 #[cfg(test)]
 #[gpui_kit::test]
+fn gallery_dialogs_follow_their_controls_without_running_review_commands(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (window, view) = crate::test_support::open_window(cx, WindowOptions::default(), |w, c| {
+        c.new(|c| Gallery::new(w, c))
+    });
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, c| {
+        w.activate_window();
+        view.update(c, |g, c| {
+            g.pick_page(Page::Frames, w, c);
+            g.focus.focus(w, c);
+            g.open_modal(Modal::Sheet, w, c);
+        });
+        w.render_frame(c);
+        w.click("sheet-done", c);
+        assert!(view.read(c).focus.is_focused(w));
+        view.update(c, |g, c| g.open_modal(Modal::Picker, w, c));
+        w.render_frame(c);
+    });
+    cx.simulate_keystrokes("down");
+    cx.update(|_, c| assert_eq!(view.read(c).picker_cursor, 1));
+    cx.simulate_input("lens");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let g = view.read(c);
+        assert!(g.modal.is_none() && g.focus.is_focused(w));
+        assert_eq!(g.page, Page::Lenses);
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn tab_brings_the_next_gallery_specimen_into_view(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (window, view) = crate::test_support::open_window(cx, WindowOptions::default(), |w, c| {
+        c.new(|c| Gallery::new(w, c))
+    });
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    cx.update(|w, c| {
+        w.activate_window();
+        view.update(c, |g, c| g.pick_page(Page::Frames, w, c));
+        w.render_frame(c);
+        view.read(c).splitter_focus.clone().focus(w, c);
+    });
+    for _ in 0..5 {
+        cx.simulate_keystrokes("tab");
+        if cx.update(|w, c| view.read(c).form_button.is_focused(w)) {
+            break;
+        }
+    }
+    cx.update(|w, c| {
+        w.render_frame(c);
+        let g = view.read(c);
+        assert!(g.form_button.is_focused(w));
+        let button = w.find("open-floating").bounds();
+        assert_eq!(g.scroll.bounds().intersect(&button), button);
+        g.scroll.set_offset(Default::default());
+        w.render_frame(c);
+        w.render_frame(c);
+        assert_eq!(view.read(c).scroll.offset().y, px(0.));
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
 fn frames_divider_stays_visible_and_resizes_after_returning(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     cx.update(gpui_kit::init);
@@ -3134,11 +3313,36 @@ fn panel_kinds_include_lenses_and_evidence_in_context_order() {
 
 #[cfg(test)]
 #[gpui_kit::test]
+fn narrow_gallery_keeps_the_footer_and_paired_notices_in_bounds(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (view, visual) = cx.add_window_view(Gallery::new);
+    visual.simulate_resize(size(px(640.), px(560.)));
+    visual.update(|w, c| {
+        view.update(c, |g, c| g.pick_page(Page::Frames, w, c));
+        w.render_frame(c);
+        let keys = w.find("gallery-keys").bounds();
+        assert!(keys.top() >= view.read(c).scroll.bounds().bottom() && keys.bottom() <= px(560.));
+        view.update(c, |g, c| g.pick_page(Page::Media, w, c));
+    });
+    visual.run_until_parked();
+    visual.update(|w, c| {
+        w.render_frame(c);
+        let g = view.read(c);
+        let left = g.copy_anchors[0].bounds().unwrap();
+        let right = g.copy_anchors[1].bounds().unwrap();
+        assert!(right.right() - left.left() >= MEDIA_STACK_BELOW - SPACE_16 * 2.);
+        assert!(right.right() < px(640.));
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
 fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
     use gpui_kit::test::TestWindowExt;
     cx.update(gpui_kit::init);
     let (view, visual) = cx.add_window_view(Gallery::new);
-    visual.simulate_resize(size(px(1040.), px(1400.)));
+    visual.simulate_resize(size(px(1040.), px(1800.)));
     for dark in [true, false] {
         visual.update(|w, cx| {
             view.update(cx, |g, cx| {
@@ -3149,6 +3353,12 @@ fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
             w.render_frame(cx);
             assert_eq!(view.read(cx).page, Page::Lenses);
             assert_eq!(view.read(cx).dark, dark);
+            let signature = w.find("lens-signature").bounds();
+            assert!(signature.size.height >= px(2. * Role::Body.line_height()));
+            assert_eq!(
+                w.find("lens-next").bounds().top(),
+                w.find("lens-open").bounds().top()
+            );
             for id in [
                 "lens-nav-overview",
                 "lens-nav-hover",
@@ -3162,6 +3372,8 @@ fn lens_gallery_states_render_in_both_skins(cx: &mut TestAppContext) {
                 "lens-permissions-pair",
                 "lens-view-patch",
                 "lens-view-patch-incomplete",
+                "lens-signature",
+                "lens-next",
             ] {
                 assert!(
                     w.try_find(id).is_some(),

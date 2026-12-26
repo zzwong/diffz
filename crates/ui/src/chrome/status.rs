@@ -64,7 +64,18 @@ impl Workbench {
 
     pub(crate) fn status_message(&self) -> Option<&str> {
         let text = self.status_toast.text.as_str();
-        let elsewhere = self.scoped()
+        let elsewhere = (matches!(
+            self.panel,
+            Panel::Recent
+                | Panel::Export
+                | Panel::Findings
+                | Panel::Outbox
+                | Panel::Keys
+                | Panel::Preview
+                | Panel::Themes
+        ) && text == self.status
+            && crate::panels::panel_status(text))
+            || self.scoped()
             || (!self.showing_home && self.open_failure.is_some())
             || (!self.showing_home && self.progress_feedback())
             || (self.panel == crate::app::Panel::None && self.can_retry_saves());

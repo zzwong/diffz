@@ -5,7 +5,9 @@ use diffz_core::scope::*;
 mod picker;
 
 // Keep a stable file column without changing the installed panel widths.
-pub(crate) const FILES_WIDTH: f32 = 280.;
+pub(crate) fn files_width(window: &Window) -> f32 {
+    super::PanelWidths::initial_files(window, 280.)
+}
 
 #[derive(Default)]
 pub(crate) struct ScopeState {

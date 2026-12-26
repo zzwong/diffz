@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct MarkerPanel {
     id: usize,
     choices: Vec<Target>,
+    labels: Vec<Option<(String, String)>>,
     cursor: usize,
     scroll: ScrollHandle,
     size: std::cell::Cell<Size<Pixels>>,
@@ -183,6 +184,11 @@ impl Workbench {
         static NEXT_PANEL: AtomicUsize = AtomicUsize::new(0);
         self.marker_panel = Some(MarkerPanel {
             id: NEXT_PANEL.fetch_add(1, Ordering::Relaxed),
+            // Parse Markdown once per picker, not on every cursor move.
+            labels: choices
+                .iter()
+                .map(|target| self.marker_name(target))
+                .collect(),
             choices,
             cursor: 0,
             scroll: ScrollHandle::new(),
@@ -285,27 +291,24 @@ impl Workbench {
 
     fn marker_name(&self, choice: &Target) -> Option<(String, String)> {
         let a = self.active.as_ref()?;
-        let preview = |s: &str| {
-            s.trim()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .chars()
-                .take(100)
-                .collect::<String>()
-        };
+        let preview =
+            |label: String, body: &str| match diffz_core::review_details::review_summary(body, 100)
+            {
+                Some(text) => format!("{label} · {text}"),
+                None => label,
+            };
         Some(match choice {
             Target::Draft(id) => {
                 let d = a.drafts.iter().find(|d| &d.id == id)?;
                 (
-                    format!("Resume Draft · {}", preview(&d.body)),
+                    preview("Resume Draft".into(), &d.body),
                     d.side.span(d.start_line, d.line),
                 )
             }
             Target::Thread(root) => {
                 let c = &a.snapshot.comments[a.threads.group(*root)?.root];
                 (
-                    format!("Conversation · {} · {}", c.author, preview(&c.body)),
+                    preview(format!("Conversation · {}", c.author), &c.body),
                     c.side?.span(c.start_line.unwrap_or(c.line?), c.line?),
                 )
             }
@@ -363,8 +366,8 @@ impl Workbench {
         if menu.size.replace(window.viewport_size()) != window.viewport_size() {
             menu.scroll.scroll_to_item(menu.cursor);
         }
-        for (i, choice) in menu.choices.iter().enumerate() {
-            let Some((title, detail)) = self.marker_name(choice) else {
+        for (i, label) in menu.labels.iter().enumerate() {
+            let Some((title, detail)) = label.clone() else {
                 continue;
             };
             frame = frame.child(

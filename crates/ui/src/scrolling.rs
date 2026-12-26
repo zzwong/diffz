@@ -65,6 +65,7 @@ impl Workbench {
         CLIENT_INERTIA
             && motion::for_input(window, cx) != Motion::Off
             && !self.showing_home
+            && self.quick_menu.is_none()
             && self.media.viewer.is_none()
             && (self.panel == Panel::None || self.scroll_beside_form(window))
     }

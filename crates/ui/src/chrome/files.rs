@@ -106,6 +106,7 @@ pub(super) fn file_row(
     on_activate: impl Fn(&mut Window, &mut App) + 'static,
     on_open_commit: impl Fn(&mut Window, &mut App) + 'static,
     on_jump_move: impl Fn(&mut Window, &mut App) + 'static,
+    on_menu: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     // Deep folders and badges must leave room for the filename even in a 180 px tree.
     let indent = (row.depth as f32 * 12.).min((width - 168.).max(0.));
@@ -511,6 +512,9 @@ pub(super) fn file_row(
     // projection. A replacement row must not inherit the release.
     let row = div()
         .id((row.scope.clone(), index))
+        .when(row.kind.is_some(), |d| {
+            d.on_mouse_down(MouseButton::Right, on_menu)
+        })
         .h_flex()
         .items_center()
         .h(ROW_HEIGHT)
@@ -578,7 +582,11 @@ impl Workbench {
         let stats = self.displayed_stats().cloned();
         let icons = tree.icons.clone();
         let icon_color = self.settings.file_icon_color;
-        let scope: SharedString = if let Some(d) = &self.scope.display {
+        // Retire the row's pending path and badge tips before they can
+        // paint over the menu, even when the pointer hasn't moved yet.
+        let scope: SharedString = if self.quick_menu.is_some() {
+            "covered-tree".into()
+        } else if let Some(d) = &self.scope.display {
             format!("scope-tree-{}-{}", d.snapshot.id.0, tree.projection)
         } else {
             format!("tree-{}", tree.projection)
@@ -671,7 +679,7 @@ impl Workbench {
         );
         let hidden = tree.hide_reviewed;
         let width = if display.is_some() {
-            crate::app::scope::FILES_WIDTH
+            crate::app::scope::files_width(window)
         } else {
             self.files_width
         };
@@ -1164,6 +1172,17 @@ impl Workbench {
                             });
                         }
                     };
+                    let on_menu = {
+                        let entity = entity.clone();
+                        let projection = rows.clone();
+                        move |event: &MouseDownEvent, w: &mut Window, c: &mut App| {
+                            entity.update(c, |a, c| {
+                                if std::sync::Arc::ptr_eq(&projection, &a.tree().rows) {
+                                    a.file_menu(index, event.position, w, c);
+                                }
+                            });
+                        }
+                    };
                     file_row(
                         &spec,
                         width,
@@ -1171,6 +1190,7 @@ impl Workbench {
                         activate(None),
                         activate(row.commit),
                         jump_move,
+                        on_menu,
                     )
                 })
                 .flex_1()
@@ -1293,6 +1313,7 @@ mod tests {
                 |_, _| {},
                 |_, _| {},
                 |_, _| {},
+                |_, _, _| {},
             ))
         }
     }
@@ -1378,6 +1399,7 @@ mod tests {
                     move |_, _| activated.set(activated.get() + 1),
                     |_, _| {},
                     move |_, _| jumped.set(jumped.get() + 1),
+                    |_, _, _| {},
                 )))
             }
         }
@@ -1449,6 +1471,7 @@ mod tests {
                     |_, _| {},
                     |_, _| {},
                     |_, _| {},
+                    |_, _, _| {},
                 )))
             }
         }
@@ -1481,6 +1504,7 @@ mod tests {
                     |_, _| {},
                     |_, _| {},
                     |_, _| {},
+                    |_, _, _| {},
                 )))
             }
         }

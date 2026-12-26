@@ -1,5 +1,5 @@
 //! A bounded slice of the diff, not a second source reader.
-use super::{RADIUS_SM, Role, SPACE_2, SPACE_4, SPACE_6, SPACE_8, TypeStyle as _};
+use super::{RADIUS_MD, RADIUS_SM, Role, SPACE_2, SPACE_4, SPACE_6, SPACE_8, TypeStyle as _};
 use crate::theme::{Ink, Skin, Tone};
 use diffz_core::{
     domain::{FileId, Side, Snapshot},
@@ -10,6 +10,7 @@ use diffz_core::{
     syntax::{self, Span},
 };
 use gpui_kit::IntoElement;
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::{Role as A11yRole, base::ElementExt as _, prelude::*, *};
 use std::{
@@ -25,6 +26,50 @@ use std::{
 
 mod suggestion;
 pub use suggestion::*;
+
+/// A change can be the entire signature, not just a word. Wrap inside
+/// those runs as well as between the changed and unchanged parts.
+pub(crate) fn signature_card(
+    id: &'static str,
+    label: String,
+    segments: Vec<(String, bool)>,
+    changed_fill: Hsla,
+    skin: Skin,
+) -> Div {
+    let changed_ink = skin.ink(Ink::Text, changed_fill);
+    div()
+        .min_w_0()
+        .flex_shrink_0()
+        .rounded(RADIUS_MD)
+        .border_1()
+        .border_color(skin.border)
+        .p(SPACE_8)
+        .child(
+            div()
+                .id(id)
+                .test_support()
+                .aria_label(label)
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .ty(Role::Body)
+                .mono()
+                .text_color(skin.ink(Ink::Text, skin.surface))
+                .children(segments.into_iter().map(move |(text, changed)| {
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .whitespace_normal()
+                        .when(changed, |d| {
+                            d.bg(changed_fill)
+                                .text_color(changed_ink)
+                                .rounded(RADIUS_SM)
+                        })
+                        .child(text.clone())
+                        .test_text(text)
+                })),
+        )
+}
 
 /// Callers verify the provider's path and revision before naming a file here.
 #[derive(Clone)]

@@ -228,10 +228,13 @@ Motion appears while the system overrides Snappy or Natural. Off already
 reduces motion, so it shows no override note. Choosing a pace again uses
 the latest system reading, including changes while Off.
 
-Use Up, Down, Home and End to move the cursor, Enter or Space to apply,
-or click any visible part of a row. Tab moves between the
-list and Close. A resize reveals the cursor. A single press applies the live
-choice even after scrolling or before the next paint. Esc restores the
+Appearance opens at the saved theme and keeps shortcuts for File icons,
+Motion and Themes above the list. Each shows the saved value. Click one or
+use Left and Right to jump to the saved choice in that section without
+applying a change. Use Up, Down, Home and End to move the cursor, Enter or
+Space to apply, or click any visible part of a row. Tab moves between the
+list, Close and the shortcuts. A resize reveals the cursor. A single press
+applies the live choice even after scrolling or before the next paint. Esc restores the
 opener, including when one dialog replaced another. Clicking Appearance
 leaves the previous keyboard focus as the return target, so diff shortcuts
 work immediately after a mouse pick from the diff.
@@ -577,6 +580,16 @@ state directory and opens no review.
   these payloads to 2 MiB plus 2 KiB per reduction. This excludes the file,
   rolling inflate and filter buffers, preview pixels and allocator overhead.
 
+- `media/zoom.rs`: `StillViewer` starts at Fit. Use the wheel or pinch over
+  the picture to zoom toward the pointer. The minus and plus buttons and
+  `-` and `+` keys zoom about the centre. Drag or use Shift with the arrow
+  keys to pan. Fit or `0` recentres the picture. Zoom goes up to 32 times
+  the fitted size, using only the decoded preview, even for Reduced images.
+  Left and Right switch between file sides, keeping the view when the
+  previews have the same dimensions. Closing the viewer resets the view.
+  A single picture in Description, Evidence or an artifact uses the same
+  controls. Side-by-side Evidence pairs and playback keep their fitted view.
+
 - `playback.rs`: the local changed-file viewer keeps Play or Pause, Next
   Frame and Restart in its fixed footer. The first button is Neutral, the
   others Quiet, and the frame label uses Caption in Muted on Raised. Tab
@@ -826,8 +839,9 @@ An individual vote says “Approval recorded”, not that the review is approved
 A read-only compare says checks were not captured, not that none were reported.
 The count and caption use inks solved for the current fill. Keyboard focus
 adds a ring without changing that fill. Below the shortcuts, `description_title`
-uses `wrapping_arrows` to keep the full title, repository and review number
-visible. Only a local comparison gives its short revisions a separate line
+uses `wrapping_arrows` to keep the full title visible. Like Files, it drops
+only the exact review identity the provider appended to the title.
+Only a local comparison gives its short revisions a separate line
 with `with_arrows`. When Clear Release Filter disappears on activation or
 refresh, focus returns to the selector if the action had focus.
 

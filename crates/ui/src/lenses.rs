@@ -9,7 +9,7 @@ use crate::{
     commands::Command,
     design::{
         ButtonStyle, RADIUS_MD, RADIUS_SM, Role as Ty, SPACE_2, SPACE_4, SPACE_8, SPACE_12,
-        TypeStyle, arrow, button, chip, field, icon_button, list_row,
+        TypeStyle, arrow, button, chip, field, icon_button, list_row, signature_card, step_button,
     },
     review_panels::ContextKind,
     theme::{Ground, Ink, Skin},
@@ -191,40 +191,6 @@ const NAMES: &[(&str, &str, &str)] = &[
         "One Prisma schema at a time. Missing, outside or ambiguous models are not followed. No migration or database is inspected.",
     ),
 ];
-fn signature_row(
-    id: &'static str,
-    label: String,
-    segments: SignatureSegments,
-    changed_fill: gpui_kit::Hsla,
-    skin: Skin,
-) -> AnyElement {
-    let changed_ink = skin.ink(Ink::Text, changed_fill);
-    div()
-        .id(id)
-        .test_support()
-        .aria_label(label)
-        .h_flex()
-        .flex_wrap()
-        .items_center()
-        .mono()
-        .ty(Ty::Body)
-        .text_color(skin.text)
-        .children(segments.into_iter().map(move |(text, changed)| {
-            let recorded = text.clone();
-            div()
-                .whitespace_nowrap()
-                .when(changed, |d| {
-                    d.bg(changed_fill)
-                        .text_color(changed_ink)
-                        .rounded(RADIUS_MD)
-                        .px(SPACE_2)
-                })
-                .child(text)
-                .test_text(recorded)
-        }))
-        .into_any_element()
-}
-
 #[derive(Clone)]
 pub(crate) struct Row {
     pub(crate) title: String,
@@ -240,6 +206,17 @@ pub(crate) struct Row {
     pub(crate) error: bool,
 }
 impl Row {
+    fn result_row(&self, index: usize, skin: Skin) -> crate::design::ListRow {
+        let row = list_row(("lens-result", index), self.title.clone(), skin);
+        let row = if self.error {
+            row.wrapped_detail(self.detail.clone())
+        } else {
+            row.detail(self.detail.clone())
+        };
+        row.when(self.path, |r| r.path())
+            .when_some(self.tooltip.clone(), |r, tip| r.tooltip(tip))
+    }
+
     fn key(&self) -> RowKey {
         (self.file.clone(), self.range, self.title.clone())
     }
@@ -1140,13 +1117,9 @@ impl Workbench {
                 String::new(),
             )))
         {
-            let mut el = list_row(format!("lens-nav-{key}"), label, skin)
-                .current(self.lenses.open && self.lenses.page == key);
-            if detail.chars().count() > 24 {
-                el = el.wrapped_detail(detail);
-            } else if !detail.is_empty() {
-                el = el.tail(detail)
-            }
+            let el = list_row(format!("lens-nav-{key}"), label, skin)
+                .current(self.lenses.open && self.lenses.page == key)
+                .lens_summary(detail);
             out.push(
                 el.on_click(cx.listener(move |a, _, _, cx| a.navigate_lens(key, cx)))
                     .into_any_element(),
@@ -1456,7 +1429,7 @@ impl Workbench {
                 c.stop_propagation();
                 c.notify();
             }));
-        let mut footer = div().h_flex().gap(SPACE_8).flex_wrap();
+        let mut footer = div().h_flex().gap(SPACE_4).ty(Ty::Caption).flex_wrap();
         if key.is_empty() || settings {
             let present = |k: &str| {
                 self.lens_reports.iter().any(|r| r.spec.id == k)
@@ -1470,10 +1443,11 @@ impl Workbench {
                 let enabled = self.enabled(k);
                 let mut row = list_row(format!("overview-{k}"), name, skin);
                 if settings {
-                    row =
-                        row.detail(note)
-                            .checked(enabled)
-                            .tail(if enabled { "On" } else { "Off" });
+                    row = row.wrapped_detail(note).checked(enabled).tail(if enabled {
+                        "On"
+                    } else {
+                        "Off"
+                    });
                 } else if let Some(summary) = self.summary(k) {
                     let (title, detail) = self.lens_finding(k, summary);
                     row = list_row(format!("overview-{k}"), title, skin)
@@ -1484,15 +1458,23 @@ impl Workbench {
                     continue;
                 }
                 found = true;
-                content = content.child(row.on_click(cx.listener(move |a, _, _, cx| {
-                    if settings {
-                        a.toggle_lens(k, cx)
-                    } else {
-                        a.navigate_lens(k, cx)
-                    }
-                })));
+                content = content.child(crate::design::reveal_row(
+                    format!("lens-choice-{k}"),
+                    &self.lenses.content_scroll,
+                    row.on_click(cx.listener(move |a, _, _, cx| {
+                        if settings {
+                            a.toggle_lens(k, cx)
+                        } else {
+                            a.navigate_lens(k, cx)
+                        }
+                    })),
+                ));
                 if settings && k == "noise" {
-                    content = content.child(self.generated_paths_editor(skin, cx));
+                    content = content.child(crate::design::reveal_row(
+                        "lens-path-editor",
+                        &self.lenses.content_scroll,
+                        self.generated_paths_editor(skin, cx),
+                    ));
                 }
             }
             if !found {
@@ -1767,11 +1749,16 @@ impl Workbench {
             let selected = self.lenses.selected;
             let count = rows.len();
             if count > 1 {
-                for (label, next) in [
-                    ("Previous", (selected + count - 1) % count),
-                    ("Next", (selected + 1) % count),
+                for (id, forward, label, next) in [
+                    (
+                        "Previous",
+                        false,
+                        "Previous result",
+                        (selected + count - 1) % count,
+                    ),
+                    ("Next", true, "Next result", (selected + 1) % count),
                 ] {
-                    footer = footer.child(button(label, label, skin).on_click(
+                    footer = footer.child(step_button(id, forward, label, skin).on_click(
                         cx.listener(move |a, _, _, cx| a.select_result(next, false, None, cx)),
                     ));
                 }
@@ -1962,20 +1949,13 @@ impl Workbench {
                         ),
                     ] {
                         let Some(signature) = signature else { continue };
-                        content = content.child(
-                            div()
-                                .rounded(RADIUS_MD)
-                                .border_1()
-                                .border_color(skin.border)
-                                .p(SPACE_8)
-                                .child(signature_row(
-                                    id,
-                                    format!("{side} signature: {signature}"),
-                                    segments,
-                                    fill,
-                                    skin,
-                                )),
-                        );
+                        content = content.child(signature_card(
+                            id,
+                            format!("{side} signature: {signature}"),
+                            segments,
+                            fill,
+                            skin,
+                        ));
                     }
                     api_detail = true;
                 }
@@ -2020,14 +2000,12 @@ impl Workbench {
                             "{} {line}",
                             if side == Side::Left { "Old" } else { "New" }
                         ))
-                        .child(
-                            button("lens-comment", "Comment", skin).on_click(cx.listener(
-                                move |a, _, w, cx| {
-                                    a.activate_result(selected, false, Some(w), cx);
-                                    a.command(Command::Comment, w, cx)
-                                },
-                            )),
-                        );
+                        .child(crate::design::lens_comment_button(width, skin).on_click(
+                            cx.listener(move |a, _, w, cx| {
+                                a.activate_result(selected, false, Some(w), cx);
+                                a.command(Command::Comment, w, cx)
+                            }),
+                        ));
                 }
                 if row.error {
                     footer = footer.child(button("lens-view-patch", "View Patch", skin).on_click(
@@ -2039,14 +2017,16 @@ impl Workbench {
                         }),
                     ));
                 } else {
-                    footer = footer.child(button("lens-open", "Open File", skin).on_click(
-                        cx.listener(move |a, _, w, cx| {
-                            a.activate_result(selected, true, Some(w), cx);
-                            if compact {
-                                a.inspector_visible = false;
-                            }
-                        }),
-                    ));
+                    footer = footer.child(
+                        button("lens-open", "Open File", skin)
+                            .style(ButtonStyle::Quiet)
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.activate_result(selected, true, Some(w), cx);
+                                if compact {
+                                    a.inspector_visible = false;
+                                }
+                            })),
+                    );
                 }
             }
             if key == "workflow"
@@ -2086,15 +2066,7 @@ impl Workbench {
                             let Some(row) = rows.get(i) else {
                                 return div().into_any_element();
                             };
-                            let mut el = list_row(("lens-result", i), row.title.clone(), skin)
-                                .detail(row.detail.clone())
-                                .selected_in(i == selected, &focus);
-                            if row.path {
-                                el = el.path();
-                            }
-                            if let Some(tooltip) = row.tooltip.clone() {
-                                el = el.tooltip(tooltip);
-                            }
+                            let el = row.result_row(i, skin).selected_in(i == selected, &focus);
                             div()
                                 .w_full()
                                 .child(el.on_click(move |_, _, cx| {
@@ -2116,15 +2088,9 @@ impl Workbench {
                         .overflow_y_scroll()
                         .track_scroll(&self.lenses.small_scroll);
                     for (i, row) in rows.into_iter().enumerate() {
-                        let mut el = list_row(("lens-result", i), row.title, skin)
-                            .detail(row.detail)
+                        let el = row
+                            .result_row(i, skin)
                             .selected_in(selected == i, &content_focus);
-                        if row.path {
-                            el = el.path();
-                        }
-                        if let Some(tooltip) = row.tooltip {
-                            el = el.tooltip(tooltip);
-                        }
                         list_body = list_body.child(el.on_click(
                             cx.listener(move |a, _, _, cx| a.select_result(i, false, None, cx)),
                         ));
@@ -2136,9 +2102,31 @@ impl Workbench {
                 }
             }
         }
+        let limits = (!limits.is_empty())
+            .then(|| div().ty(Ty::Caption).text_color(skin.muted).child(limits));
+        // A short pane keeps its fixed room for results and actions.
+        let (inside, below) = if compact {
+            (limits, None)
+        } else {
+            (None, limits)
+        };
+        content = content.children(inside);
+        if compact {
+            head = head.child(
+                icon_button("close-lenses", IconName::Close, "Close Lenses", skin)
+                    .style(ButtonStyle::Quiet)
+                    .tooltip(crate::commands::tip("Close Lenses", Command::Inspector))
+                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Inspector, w, c))),
+            );
+        }
         div()
             .v_flex()
             .debug_selector(|| "lens-body".into())
+            .id("lens-body")
+            .when(compact, |d| {
+                d.track_focus(&self.overview_focus)
+                    .on_hover(cx.listener(|a, hovered: &bool, _, _| a.overview_hovered = *hovered))
+            })
             .when(compact || self.wide_lens(), |d| {
                 d.h(px(320.)).max_h(relative(0.55)).border_b_1()
             })
@@ -2152,9 +2140,7 @@ impl Workbench {
             .border_color(skin.border)
             .child(head)
             .child(content)
-            .when(!limits.is_empty(), |d| {
-                d.child(div().ty(Ty::Caption).text_color(skin.muted).child(limits))
-            })
+            .children(below)
             .child(footer)
             .into_any_element()
     }
