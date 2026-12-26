@@ -1025,6 +1025,32 @@ fn threaded_review() -> Opened {
 }
 
 #[gpui_kit::test]
+fn comments_name_the_source_side_without_a_placeholder_capture_time(cx: &mut TestAppContext) {
+    let mut review = threaded_review();
+    review.snapshot.overview.captured_at = Some(0);
+    let (app, visual) = narrow_checks(review, cx);
+    visual.update(|w, c| {
+        app.update(c, |a, c| a.choose_kind(ContextKind::Comments, w, c));
+        settle(w, c);
+        assert!(
+            !w.find("comments-summary")
+                .label()
+                .unwrap()
+                .contains("captured")
+        );
+        let content = ElementId::NamedChild(
+            std::sync::Arc::new(("overview-thread", 0usize).into()),
+            "content".into(),
+        );
+        assert!(w.find(content).label().unwrap().contains("Right · line 1"));
+        assert_eq!(
+            w.find(("overview-open", 0usize)).label(),
+            Some("Open Thread")
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn jump_then_enter_reads_the_marked_line_and_refresh_removes_stale_markers(
     cx: &mut TestAppContext,
 ) {

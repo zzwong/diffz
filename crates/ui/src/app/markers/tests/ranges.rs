@@ -45,6 +45,38 @@ fn install(
 }
 
 #[gpui_kit::test]
+fn marker_conversation_uses_visible_prose_and_editor_scrolls_past_the_whole_reply(
+    cx: &mut TestAppContext,
+) {
+    let (app, cx) = setup(cx);
+    let mut review = review();
+    review.snapshot.comments[0].body = "<!-- metadata -->\n\nCheck **this** line.".into();
+    review.snapshot.comments[1].body = "Long reply. ".repeat(100);
+    cx.simulate_resize(size(px(640.), px(560.)));
+    install(
+        &app,
+        cx,
+        review,
+        vec![finding(Right, 21, 21, Severity::Info)],
+    );
+    cx.simulate_keystrokes("m enter");
+    cx.update(|w, _| {
+        assert_eq!(
+            w.find(("marker-choice", 0usize)).label(),
+            Some("Conversation · Demo · Check this line.")
+        );
+    });
+    cx.simulate_keystrokes("escape c");
+    let reply = cx.update(|w, c| {
+        w.render_frame(c);
+        w.find(("line-thread-comment", 2usize)).bounds()
+    });
+    let toolbar = cx.debug_bounds("comment-toolbar").unwrap();
+    assert!(reply.bottom() <= toolbar.top());
+    assert!(cx.debug_bounds("comment-draft").unwrap().bottom() <= px(560.));
+}
+
+#[gpui_kit::test]
 fn marker_range_stops_once_in_each_direction_and_joins_other_endpoints(cx: &mut TestAppContext) {
     let (app, cx) = setup(cx);
     let report = finding(Right, 10, 80, Severity::Info);

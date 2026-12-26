@@ -253,6 +253,7 @@ pub(super) fn item(item: Item, skin: Skin, budget: usize, list: &super::PanelLis
                         opener.focus(window, cx);
                         press(event, window, cx);
                     })
+                    .test_support()
                     .into_any_element()
             })
             .expanded(item.selected);
