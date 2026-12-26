@@ -673,6 +673,7 @@ impl Render for Workbench {
             )
             .on_action(cx.listener(|a, _: &commands::Keys, w, c| a.command(Command::Keys, w, c)))
             .on_action(cx.listener(|a, _: &commands::Cancel, w, c| a.escape_panel(w, c)))
+            .child(self.smooth_scroll.layer())
             .child(titlebar)
             .child(body)
             .child(footer);

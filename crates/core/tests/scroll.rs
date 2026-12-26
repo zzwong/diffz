@@ -1,4 +1,6 @@
-use diffz_core::scroll::{BoundaryScroll, Kinetic, LIFT_GAP_MS, MIN_FLING_SPEED, PULL_THRESHOLD};
+use diffz_core::scroll::{
+    BoundaryScroll, Glide, Kinetic, LIFT_GAP_MS, MIN_FLING_SPEED, PULL_THRESHOLD,
+};
 
 /// A touchpad stream: `n` finger reports `dy` pixels apart, 8 ms apart, starting at `t0`.
 fn finger_stream(k: &mut Kinetic, t0: f64, n: usize, dy: f32) -> f64 {
@@ -198,4 +200,95 @@ fn a_single_gesture_never_turns_even_past_the_threshold() {
         assert_eq!(gate.update(1, 30., false), None);
     }
     assert_eq!(gate.progress(), 0.);
+}
+
+/// Runs a glide to rest from `t` and returns its steps.
+fn settle(g: &mut Glide, mut t: f64, frame: f64) -> Vec<f32> {
+    let mut steps = vec![];
+    while g.gliding() {
+        t += frame;
+        steps.extend(g.tick(t));
+        assert!(steps.len() < 1000, "a glide must end");
+    }
+    steps
+}
+
+#[test]
+fn one_wheel_notch_glides_its_exact_distance_at_any_frame_rate() {
+    for frame in [4., 8.333, 16.667, 50.] {
+        let mut g = Glide::default();
+        g.notch(0., 60., true);
+        let steps = settle(&mut g, 0., frame);
+        assert!((steps.iter().sum::<f32>() - 60.).abs() < 0.01);
+        assert!(steps.len() > 1, "{frame} ms frames jump");
+        assert!(steps.iter().all(|s| *s > 0. && *s < 60.));
+        assert!(frame * steps.len() as f64 <= 350.);
+        assert_eq!(g.tick(5000.), None);
+    }
+}
+
+#[test]
+fn a_fast_wheel_spin_speeds_up_only_when_asked_and_slow_notches_never_do() {
+    let travel = |gap: f64, accelerate: bool| {
+        let mut g = Glide::default();
+        let mut total = 0.;
+        for i in 0..20 {
+            let now = i as f64 * gap;
+            total += g.tick(now).unwrap_or(0.);
+            g.notch(now, 60., accelerate);
+        }
+        total + settle(&mut g, 19. * gap, 8.).iter().sum::<f32>()
+    };
+    assert!((travel(200., true) - 1200.).abs() < 1.);
+    assert!((travel(30., false) - 1200.).abs() < 1.);
+    assert!(travel(30., true) > 1800.);
+    assert!(travel(30., true) < 3600.);
+}
+
+#[test]
+fn turning_the_wheel_back_answers_at_once() {
+    let mut g = Glide::default();
+    g.notch(0., 60., true);
+    g.notch(10., 60., true);
+    g.notch(20., -60., true);
+    let steps = settle(&mut g, 20., 8.);
+    assert!(steps.iter().all(|s| *s < 0.));
+    assert!((steps.iter().sum::<f32>() + 60.).abs() < 0.01);
+}
+
+#[test]
+fn a_swipe_over_a_coast_adds_its_speed_only_in_the_same_direction() {
+    let after = |dy: f32| {
+        let mut k = Kinetic::default();
+        let last = finger_stream(&mut k, 0., 12, 12.);
+        assert!(k.lift(last + LIFT_GAP_MS));
+        let again = last + LIFT_GAP_MS + 50.;
+        k.tick(again);
+        let last = finger_stream(&mut k, again, 12, dy);
+        assert!(k.lift(last + LIFT_GAP_MS));
+        let mut total = 0.;
+        let mut t = last + LIFT_GAP_MS;
+        while let Some(step) = k.tick(t) {
+            total += step;
+            t += 8.;
+        }
+        total
+    };
+    assert!(after(12.) > 750., "{}", after(12.));
+    assert!((-800. ..-300.).contains(&after(-12.)), "{}", after(-12.));
+}
+
+#[test]
+fn a_wild_release_has_a_top_speed() {
+    let mut k = Kinetic::default();
+    let last = finger_stream(&mut k, 0., 12, 900.);
+    assert!(k.lift(last + LIFT_GAP_MS));
+    let mut total = 0.;
+    let mut t = last + LIFT_GAP_MS;
+    while let Some(step) = k.tick(t) {
+        assert!(step <= 12. * 8.);
+        total += step;
+        t += 8.;
+    }
+    assert!((3000. ..4100.).contains(&total), "{total}");
 }

@@ -230,6 +230,7 @@ impl RenderOnce for StillViewer {
             })
             .on_scroll(move |e, w, cx| {
                 // Three wheel steps (three lines each on Linux) double the scale.
+                crate::scrolling::claim(cx);
                 let steps = e.delta.pixel_delta(SPACE_20).y / (SPACE_20 * 9.);
                 wheel.change(w, cx, |v| v.zoom(v.scale * steps.exp2(), e.position));
                 cx.stop_propagation();
