@@ -568,7 +568,12 @@ fn narrow_files_leave_room_for_source_and_keep_one_palette_opener(cx: &mut TestA
         assert!(view.read(c).diff_pane_width(w) > px(400.));
         assert!(w.try_find("more").is_none());
         assert!(w.find("commands").bounds().left() > px(213.));
-        assert!(w.find("switch-review").bounds().right() < px(213.));
+        assert!(w.find("theme").bounds().right() < px(213.));
+        // The macOS window controls leave no room for Recent reviews at this width.
+        assert_eq!(
+            w.try_find("switch-review").is_some(),
+            !cfg!(target_os = "macos")
+        );
     });
     cx.simulate_resize(size(px(900.), px(620.)));
     cx.update(|w, c| {
