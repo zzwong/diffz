@@ -226,6 +226,38 @@ fn entire_disabled_preview_names_the_flag_and_outbox_checks_remain_available(
 }
 
 #[gpui_kit::test]
+fn outbox_follows_focus_through_a_long_list_of_operations(cx: &mut TestAppContext) {
+    let (_dir, app, visual) = setup(cx, false, false);
+    visual.simulate_resize(size(px(640.), px(560.)));
+    visual.update(|w, cx| {
+        app.update(cx, |a, c| {
+            a.set_panel(Panel::Outbox);
+            a.panel_focus.focus(w, c);
+            let mut prepared = preview(a, Verdict::Approve);
+            prepared.id = OperationId("operation-".repeat(5));
+            a.outbox = vec![
+                OutboxEntry {
+                    prepared,
+                    state: OutboxState::UnknownOutcome,
+                    baseline_review_ids: vec![],
+                    remote_id: None,
+                    phase: None,
+                    diagnostic: Some("Unknown outcome.".into()),
+                };
+                12
+            ];
+        });
+        draw(w, cx);
+        assert!(
+            w.find(("outbox", 0usize)).bounds().size.height > crate::design::ROW_HEIGHT_TWO_LINE
+        );
+        w.press("shift-tab", cx);
+        draw(w, cx);
+        assert!(w.find(("reconcile", 11usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
 fn approval_waits_for_confirmation_and_offers_refresh_on_conflict(cx: &mut TestAppContext) {
     approval_head_moved(cx, "write-approve-409", 1);
 }
@@ -310,7 +342,12 @@ fn draft_navigation_preserves_the_review_and_does_not_prepare_a_send(cx: &mut Te
     visual.update(|w, cx| {
         draw(w, cx);
         assert!(app.read(cx).review_dock(w).is_none());
-        assert!(w.try_find("freeze").is_some());
+        assert!(w.find("freeze").visible());
+        w.click(("preview-draft", 0usize), cx);
+        draw(w, cx);
+        assert_eq!(app.read(cx).panel, Panel::None);
+        assert!(app.read(cx).diff_focus.is_focused(w));
+        assert!(app.read(cx).review_preview.is_none());
     });
     assert!(!dir.path().join("posts").exists());
 }

@@ -12,6 +12,7 @@ pub(crate) struct ReportState {
     pub loaded: Option<Report>,
     pub markers: Vec<Annotation>,
     pub error: Option<String>,
+    requested: Option<PathBuf>,
     pub task: Option<Task<()>>,
     pub selected: usize,
     origin: Option<Origin>,
@@ -27,7 +28,18 @@ struct Origin {
 }
 
 impl ReportState {
+    pub fn path_changed(&mut self, path: &str) {
+        if self
+            .requested
+            .as_ref()
+            .is_some_and(|p| p != std::path::Path::new(path))
+        {
+            self.cancel_load();
+        }
+    }
+
     pub fn cancel_load(&mut self) {
+        self.requested = None;
         self.task = None;
         self.error = None;
     }
@@ -81,6 +93,7 @@ impl Workbench {
             return;
         }
         let path = PathBuf::from(self.report_input.read(cx).value().trim());
+        self.report.requested = Some(path.clone());
         if !path.is_absolute() {
             self.report.error = Some("Enter the absolute path to a JSON report.".into());
             cx.notify();

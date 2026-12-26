@@ -152,7 +152,10 @@ impl Workbench {
                 Some(NO_REVIEW)
             }
             Command::Copy | Command::Export if self.active.is_none() => Some(NO_REVIEW),
-            Command::Copy | Command::Export if !selection() => Some("Select source text first."),
+            Command::Copy if !selection() => Some("Select source text first."),
+            Command::Export if self.export_selection().is_none() => {
+                Some("Select source text first.")
+            }
             Command::OpenInEntire if self.entire_change_url().is_none() => {
                 Some("This review is not an Entire Change.")
             }
@@ -377,7 +380,7 @@ impl Workbench {
                 .focus_handle(cx)
                 .is_focused(window)
         {
-            self.export(cx);
+            self.export(window, cx);
             cx.stop_propagation();
             return;
         }
@@ -456,6 +459,17 @@ impl Workbench {
         {
             let last = Self::INSTALLED_START + self.themes.len() - 1;
             match key {
+                "left" | "right" => {
+                    let sections = Self::APPEARANCE_STARTS;
+                    let current =
+                        sections.partition_point(|&start| start <= self.appearance_index) - 1;
+                    if let Some(section) = crate::design::segment_step(key, current, sections.len())
+                    {
+                        self.jump_appearance(section, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 "up" => self.appearance_index = self.appearance_index.saturating_sub(1),
                 "down" => self.appearance_index = (self.appearance_index + 1).min(last),
                 "home" => self.appearance_index = 0,
@@ -471,6 +485,15 @@ impl Workbench {
             }
             self.panel_focus.focus(window, cx);
             self.reveal_appearance();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if (matches!(self.panel, Panel::Keys | Panel::Recent | Panel::Outbox)
+            || (self.panel == Panel::Export && matches!(key, "pageup" | "pagedown")))
+            && !mods.modified()
+            && self.dialog_list.scroll_key(key, window, cx)
+        {
             cx.stop_propagation();
             cx.notify();
             return;

@@ -95,7 +95,6 @@ impl Workbench {
             Panel::Line => "Line comment",
         };
         let mut body: Vec<AnyElement> = Vec::new();
-        let mut shortcuts = None;
         let footer = match self.panel {
             Panel::Recent => self.recent_panel(&mut body, skin, cx),
             Panel::Themes => {
@@ -116,7 +115,7 @@ impl Workbench {
             Panel::Findings => {
                 body.push(
                     caption(
-                        "Choose a local JSON report to check against this comparison.",
+                        "Enter the absolute path to a local JSON report to check against this comparison.",
                         skin,
                     )
                     .into_any_element(),
@@ -138,24 +137,25 @@ impl Workbench {
                     if self.report.task.is_some() {
                         "Checking…"
                     } else {
-                        "Open report"
+                        "Open Report"
                     },
                     skin,
                 )
                 .style(ButtonStyle::Primary)
-                .on(ON)
-                .on_click(cx.listener(|app, _, w, c| app.load_report(w, c)));
+                .on(ON);
+                let action = if self.report.task.is_some() {
+                    action
+                        .disabled("Checking the report.")
+                        .reason_elsewhere(|_, _, _| {})
+                } else {
+                    action.on_click(cx.listener(|app, _, w, c| app.load_report(w, c)))
+                };
                 body.push(div().flex().justify_end().child(action).into_any_element());
                 None
             }
             Panel::Export => self.export_panel(&mut body, skin, cx),
             Panel::Outbox => self.outbox_panel(&mut body, skin, cx),
-            Panel::Keys => {
-                let state =
-                    window.use_keyed_state("shortcut-scroll", cx, |_, _| ScrollHandle::new());
-                let scroll = shortcuts.insert(state.read(cx).clone());
-                self.keys_panel(&mut body, scroll, window, skin, cx)
-            }
+            Panel::Keys => self.keys_panel(&mut body, window, skin, cx),
             Panel::Scope | Panel::None | Panel::Line | Panel::Markers => None,
         };
         if panel_status(&self.status) {
@@ -201,13 +201,19 @@ impl Workbench {
                 },
             );
         }
-        if let Some(scroll) = shortcuts {
-            frame = frame.track_scroll(&scroll);
+        if matches!(
+            self.panel,
+            Panel::Keys | Panel::Recent | Panel::Outbox | Panel::Preview | Panel::Export
+        ) {
+            frame = frame.track_scroll(&self.dialog_list.scroll);
         } else if self.panel == Panel::Open && self.source_choices.is_some() {
             frame = frame.track_scroll(&self.source_choice_scroll);
         }
         if self.panel == Panel::Themes {
-            frame = frame.list_body().track_scroll(&self.appearance_scroll);
+            frame = frame
+                .shortcuts(self.appearance_shortcuts(skin, cx))
+                .list_body()
+                .track_scroll(&self.appearance_scroll);
         }
         if self.panel == Panel::Recent {
             frame = frame.at_start();
@@ -300,42 +306,42 @@ impl Workbench {
         skin: Skin,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        body.push(
-            div()
-                .flex()
-                .items_center()
-                .gap(design::SPACE_8)
-                .child(
-                    button("recent-open", "Open Another Review", skin)
-                        .on(ON)
-                        .tooltip(crate::commands::tip("Open source", Command::Open))
-                        .on_click(cx.listener(|a, _, w, c| a.command(Command::Open, w, c))),
-                )
-                .child({
-                    let clear = button("clear-recents", "Clear Recent History", skin)
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(design::SPACE_8)
+            .child(
+                button("recent-open", "Open Another Review…", skin)
+                    .on(ON)
+                    .tooltip(crate::commands::tip("Open source", Command::Open))
+                    .on_click(cx.listener(|a, _, w, c| a.command(Command::Open, w, c))),
+            )
+            .when(!self.recent.is_empty(), |d| {
+                d.child(
+                    button("clear-recents", "Clear Recent History", skin)
                         .style(ButtonStyle::Quiet)
                         .on(ON)
-                        .reason_beside();
-                    if self.recent.is_empty() {
-                        clear.disabled("There is no history to clear.")
-                    } else {
-                        clear.on_click(cx.listener(|a, _, _, c| a.hide_recent(None, c)))
-                    }
-                })
+                        .on_click(cx.listener(|a, _, w, c| {
+                            a.panel_focus.focus(w, c);
+                            a.hide_recent(None, c);
+                        })),
+                )
+            });
+        body.push(
+            self.dialog_list
+                .item("recent-actions", actions)
                 .into_any_element(),
         );
-        body.push(
-            caption(
-                "Saved reviews and drafts remain after recent history is removed.",
-                skin,
-            )
-            .into_any_element(),
-        );
-        if self.recent.is_empty() {
+        if !self.recent.is_empty() {
+            body.push(
+                caption("Clearing history keeps saved reviews and drafts.", skin)
+                    .into_any_element(),
+            );
+        } else {
             body.push(
                 empty(
                     "recent-empty",
-                    "There are no recent reviews. Open a pull request, merge request, Trail, or local diff first.",
+                    "No recent reviews. Open a review to add it here.",
                     skin,
                     ON,
                 )
@@ -349,32 +355,36 @@ impl Workbench {
             let remove = id.clone();
             let active = self.active.as_ref().is_some_and(|a| a.snapshot.id == id);
             list = list.child(
-                list_row(
-                    ("switch-recent", ix),
-                    crate::home_state::short_title(&recent.title),
-                    skin,
-                )
-                .on(ON)
-                .detail(recent_detail(recent, now))
-                .tooltip(recent.title.clone())
-                .pickable()
-                .current(active)
-                .on_click(cx.listener(move |a, _, w, c| {
-                    a.diff_focus.focus(w, c);
-                    a.open(OpenRequest::Resume(id.clone()), false, c)
-                }))
-                .accessory(
-                    icon_button(
-                        ("remove-recent", ix),
-                        IconName::Close,
-                        format!("Remove {} from history", recent.title),
+                self.dialog_list.item(
+                    ("recent-item", ix),
+                    list_row(
+                        ("switch-recent", ix),
+                        crate::home_state::short_title(&recent.title),
                         skin,
                     )
-                    .style(ButtonStyle::Quiet)
                     .on(ON)
-                    .tooltip("Remove from recent history")
-                    .on_click(
-                        cx.listener(move |a, _, _, c| a.hide_recent(Some(remove.clone()), c)),
+                    .detail(recent_detail(recent, now))
+                    .tooltip(recent.title.clone())
+                    .pickable()
+                    .current(active)
+                    .on_click(cx.listener(move |a, _, w, c| {
+                        a.diff_focus.focus(w, c);
+                        a.open(OpenRequest::Resume(id.clone()), false, c)
+                    }))
+                    .accessory(
+                        icon_button(
+                            ("remove-recent", ix),
+                            IconName::Close,
+                            format!("Remove {} from history", recent.title),
+                            skin,
+                        )
+                        .style(ButtonStyle::Quiet)
+                        .on(ON)
+                        .tooltip("Remove from recent history")
+                        .on_click(cx.listener(move |a, _, w, c| {
+                            a.panel_focus.focus(w, c);
+                            a.hide_recent(Some(remove.clone()), c);
+                        })),
                     ),
                 ),
             );
@@ -384,10 +394,29 @@ impl Workbench {
             hints(
                 "recent-keys",
                 &[("Tab", "Move"), ("Esc", "Close")],
-                "Open",
+                "Activate",
                 skin,
             )
             .into_any_element(),
+        )
+    }
+
+    fn appearance_shortcuts(&self, skin: Skin, cx: &mut Context<Self>) -> Div {
+        div().flex().gap(design::SPACE_8).children(
+            self.appearance_sections()
+                .into_iter()
+                .enumerate()
+                .map(|(i, (label, value, _))| {
+                    design::summary_cell(
+                        ("appearance-section", i),
+                        label,
+                        value,
+                        skin,
+                        ON,
+                        cx.listener(move |app, _, w, c| app.jump_appearance(i, w, c)),
+                    )
+                    .test_support()
+                }),
         )
     }
 
@@ -531,7 +560,7 @@ impl Workbench {
         Some(
             hints(
                 "themes-keys",
-                &[("↑ ↓", "Move"), ("Esc", "Close")],
+                &[("← →", "Section"), ("↑ ↓", "Move"), ("Esc", "Close")],
                 "Apply",
                 skin,
             )
@@ -869,7 +898,6 @@ impl Workbench {
     fn keys_panel(
         &self,
         body: &mut Vec<AnyElement>,
-        scroll: &ScrollHandle,
         window: &mut Window,
         skin: Skin,
         cx: &mut Context<Self>,
@@ -896,7 +924,7 @@ impl Workbench {
                 }
                 next_group += 1;
                 let mut rows = div().flex().flex_col().gap(design::SPACE_2);
-                for (index, row) in group.rows.iter().enumerate() {
+                for row in group.rows {
                     let keys = crate::commands::sheet_keys(row);
                     let ix = next_row;
                     next_row += 1;
@@ -912,46 +940,25 @@ impl Workbench {
                                 rows = rows.child(line.disabled(reason));
                                 continue;
                             }
-                            // Follow Tab and reflow without undoing wheel scrolling.
-                            let state =
-                                window.use_keyed_state(("shortcut-focus", ix), cx, |_, cx| {
-                                    (cx.focus_handle(), std::cell::Cell::new(None))
-                                });
-                            let (focus, previous) = state.read(cx);
-                            if focus.is_focused(window) {
-                                let scroll = scroll.clone();
-                                let state = state.clone();
-                                rows = rows.on_children_prepainted(move |bounds, w, c| {
-                                    let row = bounds[index];
-                                    let layout =
-                                        Some((scroll.bounds().size, row.top() - scroll.offset().y));
-                                    if state.read(c).1.replace(layout) != layout {
-                                        design::reveal_media_bounds(
-                                            &scroll,
-                                            row.dilate(design::SPACE_4),
-                                            w,
-                                        );
-                                    }
-                                });
-                            } else {
-                                previous.set(None);
-                            }
-                            line.focus_handle(focus)
-                                .on_click(cx.listener(move |a, _, w, c| {
-                                    a.return_focus
-                                        .take()
-                                        .unwrap_or_else(|| a.diff_focus.clone())
-                                        .focus(w, c);
-                                    a.set_panel(Panel::None);
-                                    a.command(command, w, c);
-                                }))
+                            line.on_click(cx.listener(move |a, _, w, c| {
+                                a.return_focus
+                                    .take()
+                                    .unwrap_or_else(|| a.diff_focus.clone())
+                                    .focus(w, c);
+                                a.set_panel(Panel::None);
+                                a.command(command, w, c);
+                            }))
                         }
                         SheetKeys::Fixed(_) if self.scoped() && row.full_only => {
                             line.disabled("Return to Everything first.")
                         }
                         SheetKeys::Fixed(_) => line,
                     };
-                    rows = rows.child(line);
+                    rows = rows.child(
+                        self.dialog_list
+                            .item(("shortcut-item", ix), line)
+                            .navigation(),
+                    );
                 }
                 column = column.child(heading).child(rows);
             }
@@ -961,7 +968,7 @@ impl Workbench {
         Some(
             hints(
                 "keys-keys",
-                &[("Tab", "Move"), ("Esc", "Close")],
+                &[("Tab", "Move"), ("PgUp PgDn", "Scroll"), ("Esc", "Close")],
                 "Run",
                 skin,
             )
