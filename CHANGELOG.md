@@ -9,6 +9,10 @@ and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Everything that scrolls moves smoothly. Mouse wheel clicks glide instead of
+  jumping, and a fast spin goes further on Linux. On Linux and Windows a
+  touchpad swipe coasts in every list and panel, not only in the diff, and a
+  second swipe adds speed. Set **Motion** to **Off** to turn this off.
 - Home's buttons sit above its sidebar, as they do in a review, and its content
   starts at the top of the window with the same gap on every side. **Refresh** is
   beside the search field, and the open review is the first row in the sidebar.

@@ -2,11 +2,15 @@
 //! inertia after the finger lifts, and the pull that turns to a neighbouring file at an
 //! edge. The pure state machines live in `diffz_core::scroll`; this file feeds them
 //! platform events and applies their output to whichever view is showing.
+mod smooth;
+
 use crate::app::{Panel, Workbench};
 use crate::design::motion;
 use diffz_core::{domain::Motion, scroll::LIFT_GAP_MS};
 use gpui_kit::{prelude::*, *};
 use std::time::{Duration, Instant};
+
+pub(crate) use smooth::{SmoothScroll, claim};
 
 /// Whether the platform leaves inertia to the application. macOS synthesises momentum
 /// events itself; Wayland and X11 deliver raw finger deltas and then nothing.
@@ -29,6 +33,11 @@ pub(crate) struct GestureState {
 impl GestureState {
     pub(crate) fn pull(&self) -> (i8, f32) {
         (self.boundary.pulling(), self.boundary.progress())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn coasting(&self) -> bool {
+        self.kinetic.coasting()
     }
 
     pub(crate) fn reset_boundary(&mut self) {
@@ -99,6 +108,8 @@ impl Workbench {
         if self.panel != Panel::None && !beside_form {
             return;
         }
+        // The source and rich views coast on their own, so that a coast stops at a file edge.
+        claim(cx);
         let font = self
             .displayed_viewport()
             .map_or(14., |v| v.borrow().font_size);
@@ -106,6 +117,8 @@ impl Workbench {
             ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y), true),
             ScrollDelta::Lines(p) => (p.x * font * 1.4, p.y * font * 1.4, false),
         };
+        // A glide is still the mouse wheel, however small its steps.
+        let precise = precise && !smooth::synthetic(cx);
         let now = cx.background_executor().now();
         let now_ms = self.gesture.now_ms(now);
         // libinput reports a zero delta when the finger leaves the pad, and the compositor
