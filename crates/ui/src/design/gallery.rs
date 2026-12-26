@@ -85,6 +85,7 @@ pub struct Gallery {
     page: Page,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    smooth_scroll: crate::scrolling::SmoothScroll,
     filter: usize,
     panel_kind: usize,
     switch_on: bool,
@@ -287,6 +288,7 @@ impl Gallery {
             page: Page::Controls,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            smooth_scroll: Default::default(),
             filter: 1,
             panel_kind: 0,
             switch_on: true,
@@ -3073,6 +3075,7 @@ impl Render for Gallery {
             .bg(skin.surface)
             .font_family(ui_font())
             .text_color(skin.ink(Ink::Text, skin.surface))
+            .child(self.smooth_scroll.layer())
             .child(header)
             .child(
                 div()

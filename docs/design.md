@@ -263,14 +263,22 @@ saved check or outbox state and the marks inside the diff stay still. A
 covered or clipped wait does not keep drawing. Off, a reduced-motion request
 or an inactive or hidden window settles entries and stops the pass.
 
-A precise scroll in a visible reader can coast after release even when
-another window has keyboard focus. Changing focus does not interrupt it.
-Off, system reduction, hiding the window or covering the reader with a
-modal stops the coast. Both paces keep the same release velocity and
-decay. Direct scroll deltas still apply, including system momentum on
-macOS. Line deltas do not start a coast. The policy does not time saves,
-change Kit's cursor blink or control explicit media playback. Only the
-choice goes into reader settings, not system readings, frame state or media.
+A precise scroll can coast after release even when another window has
+keyboard focus. Changing focus does not interrupt it. A second swipe in the
+same direction adds to the speed. Mouse wheel notches glide to their full
+distance, and on Linux a fast spin goes further with each notch. Off or
+system reduction stops both, and so does a press or a key. Hiding the window
+or covering the reader with a modal stops the reader's coast. Both paces keep
+the same release velocity and decay. Direct scroll deltas still apply,
+including system momentum on macOS. The policy does not time saves, change
+Kit's cursor blink or control explicit media playback. Only the choice goes
+into reader settings, not system readings, frame state or media.
+
+`SmoothScroll::layer` is the first child of each window's root and does this
+for whatever is under the pointer, so a new list or panel needs nothing of its
+own. A view that tracks gestures itself calls `scrolling::claim` from its
+scroll listener. The reader does, to stop at a file edge, and so does the
+image viewer, where a swipe must not coast the zoom.
 
 ## Interface font
 

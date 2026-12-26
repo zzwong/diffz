@@ -333,6 +333,7 @@ pub(crate) struct Workbench {
     pub releases_pending: Option<Cancellation>,
     pub(crate) approvals: Option<ApprovalsView>,
     pub gesture: crate::scrolling::GestureState,
+    pub smooth_scroll: crate::scrolling::SmoothScroll,
     pub export_context: Option<Rc<ContextExport>>,
     pub export_error: Option<String>,
     pub exporting: bool,
@@ -759,6 +760,7 @@ impl Workbench {
             releases_pending: None,
             approvals: None,
             gesture: Default::default(),
+            smooth_scroll: Default::default(),
             export_context: None,
             export_error: None,
             exporting: false,
@@ -1521,6 +1523,8 @@ mod revisions_test;
 mod rich_ownership_test;
 #[cfg(all(test, unix))]
 mod scope_test;
+#[cfg(test)]
+mod smooth_scroll_test;
 #[cfg(test)]
 mod source_test;
 #[cfg(test)]

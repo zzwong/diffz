@@ -134,6 +134,11 @@ fn still_zoom_follows_the_pair_and_resets_on_close(cx: &mut TestAppContext) {
         delta: ScrollDelta::Lines(point(0., 9.)),
         ..Default::default()
     });
+    for _ in 0..60 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(8));
+        cx.update(|w, c| w.simulate_next_frame(c));
+    }
     assert_eq!(level(&mut cx).as_deref(), Some("2.0× fit"));
     cx.simulate_keystrokes("escape");
     paint_cards(&mut cx);
