@@ -1300,6 +1300,14 @@ fn inline_lenses_close_from_the_header_or_escape_and_restore_the_diff(cx: &mut T
             workbench.update(c, |a, c| a.show_lenses(w, c));
             w.render_frame(c);
             assert!(workbench.read(c).inline_lenses(w));
+            let beside = workbench.read(c).files_width;
+            workbench.update(c, |a, _| {
+                a.inspector_visible = false;
+                a.layout_panels(w);
+                assert_eq!(a.files_width, beside, "inline lenses must not move Files");
+                a.inspector_visible = true;
+                a.layout_panels(w);
+            });
             if keyboard {
                 w.press("escape", c);
             } else {

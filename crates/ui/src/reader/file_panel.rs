@@ -121,6 +121,8 @@ impl Workbench {
         if self.files_visible && !sizes.files_resized && sizes.files == PanelWidths::DEFAULT_FILES {
             sizes.files = PanelWidths::initial_files(window, sizes.files);
         }
+        // Inline lenses sit above the source, so they take no width from Files.
+        let beside = self.inspector_visible && !self.inline_lenses(window);
         let reserve_both = width >= DOCK_WIDTH || self.shows_image_cards();
         let fit = |desired: f32, minimum: f32, other: Option<f32>| {
             let reserved = other.filter(|_| reserve_both).map_or(0., |w| w + 6.);
@@ -130,13 +132,9 @@ impl Workbench {
         // Reserve the inspector minimum first, then give it what's left of
         // the shared space. Neither limit depends on the previous frame.
         if self.files_visible {
-            sizes.files = fit(
-                sizes.files,
-                MIN_FILES,
-                self.inspector_visible.then_some(MIN_OVERVIEW),
-            );
+            sizes.files = fit(sizes.files, MIN_FILES, beside.then_some(MIN_OVERVIEW));
         }
-        if self.inspector_visible {
+        if beside {
             sizes.overview = fit(
                 sizes.overview,
                 MIN_OVERVIEW,
@@ -144,22 +142,14 @@ impl Workbench {
             );
         }
         if !self.files_visible && self.files_peek.shown() {
-            sizes.files = fit(
-                sizes.files,
-                MIN_FILES,
-                self.inspector_visible.then_some(sizes.overview),
-            );
+            sizes.files = fit(sizes.files, MIN_FILES, beside.then_some(sizes.overview));
         }
         // A divider must stop at the other panel, even if it could shrink further.
         if let Some((left, desired)) = adjustment {
             if left {
                 // Subtracting the fitted inspector can round the limit one
                 // float below the Files width that already fits.
-                let limit = fit(
-                    width,
-                    MIN_FILES,
-                    self.inspector_visible.then_some(sizes.overview),
-                );
+                let limit = fit(width, MIN_FILES, beside.then_some(sizes.overview));
                 sizes.files = desired.clamp(MIN_FILES, limit.max(sizes.files));
             } else {
                 sizes.overview = fit(
@@ -173,7 +163,7 @@ impl Workbench {
         // Fit the source lane on adjustments too, so a step against its limit
         // cannot replace a wider preference with an unreachable width.
         if self.files_visible
-            && self.inspector_visible
+            && beside
             && !self.rich_active()
             && let Some(view) = &self.viewport
             && !view.borrow().rows.is_empty()

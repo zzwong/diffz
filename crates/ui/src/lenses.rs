@@ -2102,6 +2102,15 @@ impl Workbench {
                 }
             }
         }
+        let limits = (!limits.is_empty())
+            .then(|| div().ty(Ty::Caption).text_color(skin.muted).child(limits));
+        // A short pane keeps its fixed room for results and actions.
+        let (inside, below) = if compact {
+            (limits, None)
+        } else {
+            (None, limits)
+        };
+        content = content.children(inside);
         if compact {
             head = head.child(
                 icon_button("close-lenses", IconName::Close, "Close Lenses", skin)
@@ -2131,9 +2140,7 @@ impl Workbench {
             .border_color(skin.border)
             .child(head)
             .child(content)
-            .when(!limits.is_empty(), |d| {
-                d.child(div().ty(Ty::Caption).text_color(skin.muted).child(limits))
-            })
+            .children(below)
             .child(footer)
             .into_any_element()
     }
