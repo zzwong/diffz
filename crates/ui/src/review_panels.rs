@@ -244,7 +244,7 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn inspector(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn inspector(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let shown = self.shown_kind();
         let (content, list) = if let Some(active) = &self.active {
