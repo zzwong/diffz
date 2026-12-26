@@ -619,6 +619,39 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
+        if !mods.modified()
+            && matches!(key, "enter" | "up" | "down")
+            && self
+                .scope
+                .display
+                .as_ref()
+                .map_or(&self.filter_input, |d| &d.filter)
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            // A filtered tree can start with folders or commit headings. Skip
+            // those, and never use a cursor left over from the previous query.
+            let rows = &self.tree().rows;
+            let target = if key == "up" {
+                rows.iter().rposition(|row| row.file.is_some())
+            } else {
+                rows.iter().position(|row| row.file.is_some())
+            };
+            if let Some(index) = target {
+                if key != "enter" {
+                    self.tree_mut().cursor = index;
+                    self.tree().focus.focus(window, cx);
+                    self.tree().reveal_cursor();
+                    cx.notify();
+                } else if !event.is_held {
+                    self.activate_tree(index, window, cx, true);
+                }
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.tree().focus.is_focused(window) {
             // The filter input sits inside the tree's key context, so a bound `?`
             // there would swallow the character while a filter is being typed.
@@ -650,8 +683,14 @@ impl Workbench {
                             {
                                 self.tree_mut().cursor = i;
                             }
-                        } else if key == "right" {
-                            self.tree_mut().cursor = (cursor + 1).min(last);
+                        } else if key == "right"
+                            && self
+                                .tree()
+                                .rows
+                                .get(cursor + 1)
+                                .is_some_and(|next| next.depth > row.depth)
+                        {
+                            self.tree_mut().cursor = cursor + 1;
                         }
                     }
                 }

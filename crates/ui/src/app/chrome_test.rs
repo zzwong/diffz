@@ -505,6 +505,55 @@ fn the_reader_keeps_file_actions_in_the_toolbar_and_progress_in_the_tree(cx: &mu
 }
 
 #[gpui_kit::test]
+fn filter_keys_use_live_files_and_right_never_steps_to_a_sibling(cx: &mut TestAppContext) {
+    let (app, cx) = rooted_workbench(cx);
+    let second = cx.update(|w, c| {
+        let mut source = opened("src/first.rs", "first");
+        let other = opened("src/second.rs", "second");
+        let second = other.snapshot.patch.files[0].id.clone();
+        source
+            .snapshot
+            .patch
+            .files
+            .extend(other.snapshot.patch.files);
+        app.update(c, |a, c| {
+            a.install(source, vec![], c);
+            a.browser.focus.focus(w, c);
+        });
+        w.render_frame(c);
+        second
+    });
+    cx.simulate_keystrokes("home right right");
+    cx.update(|w, c| {
+        assert_eq!(app.read(c).browser.cursor, 1);
+        w.click("search-files", c);
+    });
+    cx.simulate_input("src");
+    for (key, cursor) in [("up", 2), ("down", 1)] {
+        cx.simulate_keystrokes(key);
+        cx.update(|w, c| {
+            let a = app.read(c);
+            assert!(a.browser.focus.is_focused(w));
+            assert_eq!(a.browser.cursor, cursor);
+            a.filter_input.read(c).focus_handle(c).focus(w, c);
+        });
+    }
+    cx.simulate_input("/second.rsx");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.browser.rows.is_empty());
+        assert!(a.filter_input.read(c).focus_handle(c).is_focused(w));
+    });
+    cx.simulate_keystrokes("backspace enter");
+    cx.update(|w, c| {
+        let a = app.read(c);
+        assert!(a.diff_focus.is_focused(w));
+        assert_eq!(a.viewport.as_ref().unwrap().borrow().file, second);
+    });
+}
+
+#[gpui_kit::test]
 fn narrow_files_leave_room_for_source_and_keep_one_palette_opener(cx: &mut TestAppContext) {
     let (view, cx) = rooted_workbench(cx);
     cx.simulate_resize(size(px(640.), px(560.)));
