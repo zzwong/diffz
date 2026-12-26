@@ -85,6 +85,7 @@ impl Workbench {
         &self,
         rows: &[(Option<&'static str>, HomeRow)],
         briefing: Option<bool>,
+        raised: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let skin = self.skin();
@@ -97,6 +98,23 @@ impl Workbench {
             .min_w_0()
             .items_center()
             .gap(SPACE_8)
+            .when(raised && !self.home.rail_visible, |d| {
+                d.child(self.home_rail_toggle(cx).on(ground))
+            })
+            .when(!self.home.rail_visible && self.active.is_some(), |d| {
+                d.child(
+                    icon_button(
+                        "home-return-reader",
+                        crate::icons::AppIcon::ArrowLeft,
+                        "Return to active review",
+                        skin,
+                    )
+                    .style(ButtonStyle::Quiet)
+                    .on(ground)
+                    .tooltip("Return to active review")
+                    .on_click(cx.listener(|a, _, _, c| a.return_to_reader(c))),
+                )
+            })
             .child(
                 div().flex_1().min_w_0().child(
                     field(
@@ -118,6 +136,33 @@ impl Workbench {
                     ground,
                 ))
                 .child(keycap("↵", skin, ground))
+            })
+            .child({
+                let busy = self.home.refreshing;
+                let label = if busy {
+                    "Refreshing…"
+                } else {
+                    "Refresh Home"
+                };
+                icon_button(
+                    "home-refresh",
+                    if busy {
+                        IconName::LoaderCircle
+                    } else {
+                        IconName::RotateCw
+                    },
+                    label,
+                    skin,
+                )
+                .style(ButtonStyle::Quiet)
+                .on(ground)
+                .tooltip(crate::commands::tip(
+                    label,
+                    crate::commands::Command::Refresh,
+                ))
+                .on_click(
+                    cx.listener(|a, _, w, c| a.command(crate::commands::Command::Refresh, w, c)),
+                )
             })
             .child(
                 div()

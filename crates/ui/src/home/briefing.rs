@@ -5,9 +5,9 @@ use super::state::{
 };
 use crate::app::Workbench;
 use crate::design::{
-    Button, ButtonStyle, NoticeTone, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16, TypeStyle,
-    arrow_between, button, card, chip, empty, icon_button, loading, markdown, note, notice,
-    panel_empty, panel_header, section_heading, sheet_shadow,
+    Button, ButtonStyle, NoticeTone, RADIUS_LG, Role as Ty, SPACE_4, SPACE_8, SPACE_12, SPACE_16,
+    TypeStyle, arrow_between, button, card, chip, empty, icon_button, loading, markdown, note,
+    notice, panel_empty, panel_header, section_heading,
 };
 use crate::theme::{Ground, Ink, Skin, Tone};
 use diffz_core::{
@@ -663,25 +663,16 @@ impl Workbench {
             .flex_shrink_0()
             .h_full()
             .bg(skin.surface)
+            // Clipping is square, so the panel rounds the corners it shares with the workspace.
+            .rounded_r(RADIUS_LG)
             .border_l_1()
+            .when(overlay, |d| d.rounded_l(RADIUS_LG).border_1())
             .border_color(skin.border)
             .child(header)
             .child(body);
         if let Some(foot) = footer {
             panel = panel.child(foot);
         }
-        if overlay {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .occlude()
-                .shadow(sheet_shadow())
-                .child(panel)
-                .into_any_element()
-        } else {
-            panel.into_any_element()
-        }
+        panel.into_any_element()
     }
 }

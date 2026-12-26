@@ -38,20 +38,97 @@ impl Workbench {
             .on_click(cx.listener(move |a, _, w, c| a.command(command, w, c)))
     }
 
+    /// Whether Home's content can start at the top of the window. Window buttons need a bar
+    /// above it, on the right or, with the sidebar hidden, on the left.
+    pub(crate) fn home_raised(&self, window: &Window) -> bool {
+        !draws_window_buttons(window)
+            && (self.home.rail_visible || traffic_lights(window) == px(0.))
+    }
+
+    /// The bar above Home's sidebar, which also moves the window.
+    pub(crate) fn home_sidebar_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let inset = traffic_lights(window);
+        TitleBar::new()
+            .pl(inset)
+            .h(BAR_HEIGHT + SPACE_8)
+            .bg(transparent_black())
+            .border_b_0()
+            .child(
+                div()
+                    .pt(SPACE_8)
+                    .child(self.home_actions(crate::home::rail::RAIL_WIDTH - inset, cx)),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn home_actions(&self, width: Pixels, cx: &mut Context<Self>) -> Div {
+        // A pending count makes Outbox wider than an icon.
+        let pending = crate::home_state::pending_outbox_count(&self.outbox) > 0;
+        let room = width - if pending { px(24.) } else { px(0.) };
+        div()
+            .h_flex()
+            .h(BAR_HEIGHT)
+            .w(width)
+            .gap(SPACE_6)
+            .px(SPACE_8)
+            .child(self.home_rail_toggle(cx))
+            .child(self.tool(
+                "open",
+                IconName::FolderOpen,
+                "Open source",
+                Command::Open,
+                cx,
+            ))
+            .when(self.home.rail_visible, |d| d.child(div().flex_1()))
+            .child(self.outbox_button(cx))
+            .when(room >= px(170.), |d| {
+                d.child(self.tool(
+                    "themes",
+                    IconName::Palette,
+                    "Appearance…",
+                    Command::Themes,
+                    cx,
+                ))
+            })
+            .when(room >= px(202.), |d| {
+                d.child(self.tool(
+                    "commands",
+                    IconName::Command,
+                    "Command palette",
+                    Command::Palette,
+                    cx,
+                ))
+            })
+            .child(self.tool(
+                "theme",
+                if self.dark {
+                    IconName::Sun
+                } else {
+                    IconName::Moon
+                },
+                "Toggle appearance",
+                Command::Theme,
+                cx,
+            ))
+    }
+
+    pub(crate) fn home_rail_toggle(&self, cx: &mut Context<Self>) -> crate::design::Button {
+        self.tool(
+            "home-rail-toggle",
+            IconName::PanelLeft,
+            "Toggle sidebar",
+            Command::Files,
+            cx,
+        )
+    }
+
     pub(super) fn reader_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let pinned = self.files_visible;
         let framed = !self.floating_inspector(window);
-        let inset = if cfg!(target_os = "macos") && !window.is_fullscreen() {
-            80.
-        } else {
-            0.
-        };
+        let inset = f32::from(traffic_lights(window));
         let rail = if pinned { self.files_width - inset } else { 0. };
-        let native = if cfg!(target_os = "windows")
-            || (cfg!(target_os = "linux")
-                && matches!(window.window_decorations(), Decorations::Client { .. }))
-        {
+        let native = if draws_window_buttons(window) {
             120.
         } else {
             0.
