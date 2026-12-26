@@ -1,6 +1,6 @@
 # Build from the authenticated checkout with scripts/package-arch.sh.
 pkgname=diffz
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='Desktop diff and patch viewer'
 arch=('x86_64')
@@ -17,9 +17,9 @@ optdepends=('xdg-utils: open review links in a browser'
             'glab: load GitLab merge requests'
             'vulkan-driver: GPU rendering (choose the driver for your hardware)')
 # A fixed application source snapshot is exported from this checkout.
-_commit=dc2c2347dd47952ef8d348b90d73a07d70d0fada
+_commit=ed88028cc34e7b1122cc33aff295b2f27eea7b12
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('088180f1d646a2b74ec6863bef74b5f5195bbf059fe032e64302e46fc6459796')
+sha256sums=('1f8f506ac0152cd51c4982d66413529a1abbc846184d5548e17073b4b80f55a4')
 # Cargo.toml owns LTO and strips symbols, so makepkg's debug option would only
 # compile debuginfo that is discarded; retain makepkg's other build policies.
 options=('!lto' '!debug')
