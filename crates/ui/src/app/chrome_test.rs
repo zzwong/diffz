@@ -567,7 +567,8 @@ fn narrow_files_leave_room_for_source_and_keep_one_palette_opener(cx: &mut TestA
         assert_eq!(super::scope::files_width(w), 213.);
         assert!(view.read(c).diff_pane_width(w) > px(400.));
         assert!(w.try_find("more").is_none());
-        assert!(w.find("commands").bounds().right() < px(213.));
+        assert!(w.find("commands").bounds().left() > px(213.));
+        assert!(w.find("switch-review").bounds().right() < px(213.));
     });
     cx.simulate_resize(size(px(900.), px(620.)));
     cx.update(|w, c| {
@@ -592,13 +593,13 @@ fn find_keeps_typing_in_the_query_and_never_leaves_a_no_match_toast(cx: &mut Tes
             a.command(Command::Find, w, c);
         });
         w.render_frame(c);
-        for id in ["prev-match", "next-match"] {
-            assert_eq!(
-                w.find(id).bounds().size.width,
-                crate::design::CONTROL_HEIGHT
-            );
-        }
     });
+    for id in ["prev-match", "next-match"] {
+        assert_eq!(
+            cx.debug_bounds(id).unwrap().size.width,
+            crate::design::CONTROL_HEIGHT
+        );
+    }
     cx.simulate_input("val");
     cx.simulate_keystrokes("enter");
     cx.update(|w, c| {

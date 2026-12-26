@@ -57,8 +57,7 @@ impl Workbench {
             0.
         };
         let width = f32::from(window.viewport_size().width) - rail - inset - native;
-        let palette_in_rail = rail >= 212.;
-        let (toolbar, height) = self.toolbar(width, !palette_in_rail, cx);
+        let (toolbar, height) = self.toolbar(width, cx);
         let actions = div()
             .h_flex()
             .h(BAR_HEIGHT)
@@ -80,7 +79,7 @@ impl Workbench {
                         ))
                     })
                     .child(div().flex_1())
-                    .when(rail >= 246., |d| {
+                    .when(rail >= 212., |d| {
                         d.child(self.tool(
                             "switch-review",
                             IconName::Clock,
@@ -95,15 +94,6 @@ impl Workbench {
                             IconName::Palette,
                             "Appearance…",
                             Command::Themes,
-                            cx,
-                        ))
-                    })
-                    .when(palette_in_rail, |d| {
-                        d.child(self.tool(
-                            "commands",
-                            IconName::Command,
-                            "Command palette",
-                            Command::Palette,
                             cx,
                         ))
                     })

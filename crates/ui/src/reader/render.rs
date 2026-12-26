@@ -104,10 +104,7 @@ impl Render for Workbench {
             .relative()
             .when(reader, |d| d.bg(skin.base).overflow_hidden());
         if scoped {
-            source = source.child(
-                self.toolbar(f32::from(self.diff_pane_width(window)), false, cx)
-                    .0,
-            );
+            source = source.child(self.toolbar(f32::from(self.diff_pane_width(window)), cx).0);
         }
         let page = Ground::Base;
         if reader && self.can_return_from_report() {

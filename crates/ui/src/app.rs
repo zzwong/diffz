@@ -207,8 +207,9 @@ pub(crate) struct PanelWidths {
 }
 
 impl PanelWidths {
+    pub(crate) const DEFAULT_FILES: f32 = 282.;
     const DEFAULT: Self = Self {
-        files: 282.,
+        files: Self::DEFAULT_FILES,
         files_resized: false,
         overview: 400.,
     };
