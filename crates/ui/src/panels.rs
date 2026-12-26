@@ -115,7 +115,7 @@ impl Workbench {
             Panel::Findings => {
                 body.push(
                     caption(
-                        "Choose a local JSON report to check against this comparison.",
+                        "Enter the absolute path to a local JSON report to check against this comparison.",
                         skin,
                     )
                     .into_any_element(),
@@ -137,13 +137,19 @@ impl Workbench {
                     if self.report.task.is_some() {
                         "Checking…"
                     } else {
-                        "Open report"
+                        "Open Report"
                     },
                     skin,
                 )
                 .style(ButtonStyle::Primary)
-                .on(ON)
-                .on_click(cx.listener(|app, _, w, c| app.load_report(w, c)));
+                .on(ON);
+                let action = if self.report.task.is_some() {
+                    action
+                        .disabled("Checking the report.")
+                        .reason_elsewhere(|_, _, _| {})
+                } else {
+                    action.on_click(cx.listener(|app, _, w, c| app.load_report(w, c)))
+                };
                 body.push(div().flex().justify_end().child(action).into_any_element());
                 None
             }

@@ -564,6 +564,14 @@ impl Workbench {
                     )
                     .child(
                         div()
+                            .ty(Ty::Heading)
+                            .mono()
+                            .text_color(skin.ink(Ink::Text, skin.ground(ON)))
+                            .whitespace_normal()
+                            .child(c.source_path.clone()),
+                    )
+                    .child(
+                        div()
                             .flex()
                             .flex_wrap()
                             .gap_x(design::SPACE_8)
@@ -612,41 +620,60 @@ impl Workbench {
                 );
             }
         }
-        body.push(
+        let create = button(
+            "export-file",
+            if self.exporting {
+                "Creating…"
+            } else {
+                "Create Private JSON File"
+            },
+            skin,
+        )
+        .style(ButtonStyle::Primary)
+        .on(ON)
+        .reason_beside();
+        let create = if self.exporting {
+            create.disabled("Writing the file.")
+        } else if self.export_context.is_none() {
+            create.disabled("Nothing is selected to export.")
+        } else {
+            create.on_click(cx.listener(|a, _, w, c| a.export(w, c)))
+        };
+        let path = field(
+            "export-path",
+            "New .json file, as an absolute path",
+            &self.export_input,
+            skin,
+        )
+        .on(ON);
+        Some(
             div()
                 .flex()
                 .flex_col()
-                .child(section_label("export-path-label", "File path", skin, ON))
+                .gap(design::SPACE_8)
                 .child(
-                    field(
-                        "export-path",
-                        "New .json file, as an absolute path",
-                        &self.export_input,
-                        skin,
-                    )
-                    .on(ON),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(design::SPACE_8)
+                        .child(div().flex_1().min_w_0().child(path))
+                        .child(create),
                 )
+                .when_some(self.export_error.as_ref(), |d, error| {
+                    d.child(
+                        notice("export-error", NoticeTone::Warning, error.clone(), skin)
+                            .test_support()
+                            .on(ON),
+                    )
+                })
+                .child(key_hints(
+                    "export-keys",
+                    &[("Tab", "Move"), ("Esc", "Close")],
+                    "Create",
+                    skin,
+                    ON,
+                ))
                 .into_any_element(),
-        );
-        let create = button("export-file", "Create New Private JSON File", skin)
-            .style(ButtonStyle::Primary)
-            .on(ON)
-            .reason_beside();
-        let create = if self.export_context.is_none() {
-            create.disabled("Nothing is selected to export.")
-        } else {
-            create.on_click(cx.listener(|a, _, _, c| a.export(c)))
-        };
-        body.push(div().flex().justify_end().child(create).into_any_element());
-        Some(
-            key_hints(
-                "export-keys",
-                &[("Tab", "Move"), ("Esc", "Close")],
-                "Create",
-                skin,
-                ON,
-            )
-            .into_any_element(),
         )
     }
 

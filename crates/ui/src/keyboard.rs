@@ -152,7 +152,10 @@ impl Workbench {
                 Some(NO_REVIEW)
             }
             Command::Copy | Command::Export if self.active.is_none() => Some(NO_REVIEW),
-            Command::Copy | Command::Export if !selection() => Some("Select source text first."),
+            Command::Copy if !selection() => Some("Select source text first."),
+            Command::Export if self.export_selection().is_none() => {
+                Some("Select source text first.")
+            }
             Command::OpenInEntire if self.entire_change_url().is_none() => {
                 Some("This review is not an Entire Change.")
             }
@@ -377,7 +380,7 @@ impl Workbench {
                 .focus_handle(cx)
                 .is_focused(window)
         {
-            self.export(cx);
+            self.export(window, cx);
             cx.stop_propagation();
             return;
         }

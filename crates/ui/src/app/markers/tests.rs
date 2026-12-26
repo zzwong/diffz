@@ -77,6 +77,18 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext)
 }
 
 #[gpui_kit::test]
+fn marker_caret_is_not_an_exportable_selection(cx: &mut TestAppContext) {
+    let (app, cx) = setup(cx);
+    cx.simulate_keystrokes("m");
+    cx.update(|_, c| {
+        assert_eq!(
+            app.read(c).command_blocked(Command::Export),
+            Some("Select source text first.")
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn marker_pointer_keyboard_and_accessibility_describe_the_same_three_items(
     cx: &mut TestAppContext,
 ) {

@@ -41,25 +41,26 @@ impl Workbench {
     }
 
     pub(crate) fn report_panel(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        if !self.supports_reports() {
+        let Some(active) = self.active.as_ref().filter(|_| self.supports_reports()) else {
             return vec![];
-        }
+        };
+        let list = &active.annotations_list;
         let skin = self.skin();
         let on = Ground::Surface;
         let open = button(
             "open-findings",
             if self.report.loaded.is_some() {
-                "Replace report"
+                "Replace Report…"
             } else {
-                "Open findings report"
+                "Open Findings Report…"
             },
             skin,
         )
         .on(on)
-        .style(ButtonStyle::Neutral)
+        .style(ButtonStyle::Quiet)
         .on_click(cx.listener(|a, _, w, c| a.command(Command::OpenFindings, w, c)));
         let Some(report) = &self.report.loaded else {
-            return vec![open.into_any_element()];
+            return vec![list.item("report-actions", open).into_any_element()];
         };
         let close = button("close-findings", "Remove", skin)
             .on(on)
@@ -117,7 +118,6 @@ impl Workbench {
                 .on_click(cx.listener(move |a, _, _, c| {
                     a.report.selected =
                         (a.report.selected + if forward { 1 } else { count - 1 }) % count;
-                    a.reset_report_scroll();
                     c.notify();
                 }))
             };
@@ -128,13 +128,17 @@ impl Workbench {
                 .p(SPACE_12)
                 .when(count > 1, |d| {
                     d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(step(false))
-                            .child(caption(format!("{} of {count}", self.report.selected + 1)))
-                            .child(step(true)),
+                        list.item(
+                            "report-pager",
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(step(false))
+                                .child(caption(format!("{} of {count}", self.report.selected + 1)))
+                                .child(step(true)),
+                        )
+                        .navigation(),
                     )
                 })
                 .child(div().ty(Ty::Heading).child(f.title.clone()))
@@ -143,11 +147,17 @@ impl Workbench {
                 detail = detail.child(div().ty(Ty::BodyMedium).child(reason));
             } else {
                 detail = detail.child(
-                    button("jump-finding", "Show in diff", skin)
-                        .focus_handle(&self.report_jump_focus)
-                        .on(Ground::Raised)
-                        .style(ButtonStyle::Neutral)
-                        .on_click(cx.listener(|a, _, w, c| a.jump_report(w, c))),
+                    list.item(
+                        "report-location",
+                        button("jump-finding", "Show in Diff", skin)
+                            .focus_handle(&self.report_jump_focus)
+                            .on(Ground::Raised)
+                            .style(ButtonStyle::Neutral)
+                            .on_click(cx.listener(|a, _, w, c| a.jump_report(w, c))),
+                    )
+                    .destination(&self.report_jump_focus, true)
+                    .reveal_below(crate::design::ROW_HEIGHT_TWO_LINE)
+                    .navigation(),
                 );
             }
             panel = panel.row(detail.child(div().ty(Ty::Body).child(f.explanation.clone())));
@@ -160,19 +170,19 @@ impl Workbench {
             );
         }
         let mut body = vec![
-            div()
-                .flex()
-                .gap(SPACE_8)
-                .flex_wrap()
-                .child(open)
-                .child(close)
-                .into_any_element(),
+            list.item(
+                "report-actions",
+                div()
+                    .flex()
+                    .gap(SPACE_8)
+                    .flex_wrap()
+                    .child(open)
+                    .child(close),
+            )
+            .into_any_element(),
             panel.into_any_element(),
         ];
         if count > 1 {
-            let Some(active) = &self.active else {
-                return body;
-            };
             let rows = report.findings.iter().enumerate().map(|(i, f)| {
                 let row = list_row(("report-entry", i), f.title.clone(), skin)
                     .on(on)
@@ -184,7 +194,7 @@ impl Workbench {
                         a.focus_report_action(w, c);
                         c.notify();
                     }));
-                active.annotations_list.item(("report-item", i), row)
+                list.item(("report-item", i), row).navigation()
             });
             body.push(
                 navigation_group("report-list", "Findings")
