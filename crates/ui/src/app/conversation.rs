@@ -379,7 +379,11 @@ pub(crate) fn list_status(list: &Load<Rows>) -> String {
     match list {
         Load::NotLoaded => "Findings and discussions from Entire are not loaded. They are read when you ask and are not saved with this review.".into(),
         Load::Loading => "Loading findings and discussions…".into(),
-        Load::Failed(e) => format!("{e}. This is not an empty list."),
+        Load::Failed(e) => {
+            let reason = e.trim_end();
+            let stop = if reason.ends_with(['.', '!', '?']) { "" } else { "." };
+            format!("{reason}{stop} The list may not be empty.")
+        }
         Load::Loaded(r) if r.more => format!(
             "Showing the first {} Entire returned. More exist; diffz reads at most ten pages of each.",
             rows_noun(r.rows.len())
@@ -677,7 +681,14 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
-        assert!(texts[1].contains("not an empty list"));
+        assert_eq!(
+            texts[1],
+            "Could not read findings: denied. The list may not be empty."
+        );
+        assert_eq!(
+            list_status(&Load::Failed("Could not read findings: try again. ".into())),
+            "Could not read findings: try again. The list may not be empty."
+        );
         assert!(texts[2].contains("More exist"));
         assert!(texts[3].contains("No findings or discussions returned"));
         assert!(texts[3].contains("does not mean none exist"));

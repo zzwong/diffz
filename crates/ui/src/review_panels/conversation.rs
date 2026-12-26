@@ -44,7 +44,7 @@ impl Workbench {
                     "entire-conversation-load",
                     match state.list {
                         Load::NotLoaded => "Load",
-                        Load::Failed(_) => "Try again",
+                        Load::Failed(_) => "Try Again",
                         _ => "Reload",
                     },
                     skin,
@@ -151,9 +151,9 @@ impl Workbench {
                             button(
                                 "entire-finding-marks",
                                 if state.marks_hidden {
-                                    "Show on diff"
+                                    "Show on Diff"
                                 } else {
-                                    "Hide from diff"
+                                    "Hide from Diff"
                                 },
                                 skin,
                             )
