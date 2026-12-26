@@ -92,11 +92,19 @@ impl Workbench {
                 .detail(crate::review_panels::preview(&draft.body, 180));
             if path.is_some() && draft.snapshot == active.snapshot.id && !self.busy {
                 let id = draft.id.clone();
-                item = item.on_click(cx.listener(move |a, _, _, c| {
+                item = item.on_click(cx.listener(move |a, _, w, c| {
                     a.reveal_review_draft(&id, c);
+                    if a.review_dock(w).is_none() {
+                        a.command(crate::commands::Command::Cancel, w, c);
+                        a.diff_focus.focus(w, c);
+                    }
                 }));
             }
-            list = list.child(item);
+            list = list.child(
+                self.dialog_list
+                    .item(("preview-draft-item", i), item)
+                    .navigation(),
+            );
         }
         if count > 0 {
             body.push(
@@ -181,9 +189,7 @@ impl Workbench {
                 .on(ON)
                 .into_any_element(),
             );
-            if docked {
-                self.review_drafts(body, skin, cx);
-            }
+            self.review_drafts(body, skin, cx);
             return Some(footer());
         }
         let provider = target.and_then(|t| self.services.provider(&t.provider));
@@ -216,7 +222,7 @@ impl Workbench {
                     );
                 }
             }
-            if docked {self.review_drafts(body,skin,cx);}
+            self.review_drafts(body, skin, cx);
             return Some(footer());
         }
         if let Some(note) = provider
@@ -252,6 +258,7 @@ impl Workbench {
             .position(|(v, _)| *v == self.verdict_in_force())
             .unwrap_or(0);
         let mut group = segmented("verdict", "Verdict", skin)
+            .wrap()
             .on(ON)
             .segments(verdicts.iter().map(|(_, name)| Segment::new(*name)))
             .chosen(chosen);
@@ -267,32 +274,42 @@ impl Workbench {
                 a.schedule_view_save(c);
             }));
         }
-        body.push(group.into_any_element());
+        body.push(
+            self.dialog_list
+                .item("preview-verdict", group)
+                .guarded_by_child()
+                .into_any_element(),
+        );
         // Tab would indent here, and nothing after the box could be reached from the keyboard.
         // A summary has no use for tab characters, so Tab moves on.
         body.push(
-            div()
-                .capture_action(|_: &IndentInline, window, cx| {
-                    window.focus_next(cx);
-                    cx.stop_propagation();
-                })
-                .capture_action(|_: &OutdentInline, window, cx| {
-                    window.focus_prev(cx);
-                    cx.stop_propagation();
-                })
-                .child(
-                    text_area(
-                        "review-summary",
-                        "Review summary",
-                        &self.summary_input,
-                        skin,
-                    )
-                    .on(ON)
-                    .readonly(self.busy),
+            self.dialog_list
+                .item(
+                    "preview-summary",
+                    div()
+                        .capture_action(|_: &IndentInline, window, cx| {
+                            window.focus_next(cx);
+                            cx.stop_propagation();
+                        })
+                        .capture_action(|_: &OutdentInline, window, cx| {
+                            window.focus_prev(cx);
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            text_area(
+                                "review-summary",
+                                "Review summary",
+                                &self.summary_input,
+                                skin,
+                            )
+                            .on(ON)
+                            .readonly(self.busy),
+                        ),
                 )
+                .guarded_by_child()
                 .into_any_element(),
         );
-        if docked {
+        if self.review_preview.is_none() {
             self.review_drafts(body, skin, cx);
         }
         if target.is_none() {
@@ -377,7 +394,7 @@ impl Workbench {
             )
             .child(prepare)
             .into_any_element();
-        if docked {
+        if self.review_preview.is_none() {
             return Some(action);
         }
         body.push(action);
@@ -639,17 +656,23 @@ impl Workbench {
         skin: Skin,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        body.push(
-            notice(
-                "outbox-note",
-                NoticeTone::Neutral,
-                "Reconcile checks the original provider without resending. Zero or multiple matches leave the result unknown.",
-                skin,
-            )
-            .test_support()
-            .on(ON)
-            .into_any_element(),
-        );
+        let reconcilable = self
+            .outbox
+            .iter()
+            .any(|e| e.state == OutboxState::UnknownOutcome);
+        if reconcilable {
+            body.push(
+                notice(
+                    "outbox-note",
+                    NoticeTone::Neutral,
+                    "Reconcile checks the original provider without resending. Zero or multiple matches leave the result unknown.",
+                    skin,
+                )
+                .test_support()
+                .on(ON)
+                .into_any_element(),
+            );
+        }
         for (ix, e) in self.outbox.iter().enumerate() {
             let (status, tone, state) = match e.state {
                 OutboxState::Prepared => (Status::Waiting, NoticeTone::Neutral, "Prepared"),
@@ -670,12 +693,13 @@ impl Workbench {
                 skin,
             )
             .on(ON)
+            .path()
             .leading(status_mark(("outbox-status", ix), status, skin, ON))
-            .detail(format!(
-                "Operation {} · {} · commit {}",
-                e.prepared.id.0,
+            .wrapped_detail(format!(
+                "{} · commit {}\nOperation {}",
                 diffz_core::plural::count(e.prepared.comments.len(), "comment", "comments"),
-                target.head
+                target.head,
+                e.prepared.id.0
             ))
             .tail(state);
             if e.state == OutboxState::UnknownOutcome {
@@ -690,7 +714,11 @@ impl Workbench {
                     reconcile.on_click(cx.listener(move |a, _, _, c| a.reconcile(id.clone(), c)))
                 });
             }
-            body.push(line.into_any_element());
+            body.push(
+                self.dialog_list
+                    .item(("outbox-item", ix), line)
+                    .into_any_element(),
+            );
             if e.state == OutboxState::Rejected
                 && target.provider == ProviderId::ENTIRE
                 && self
@@ -707,7 +735,11 @@ impl Workbench {
                     refresh
                         .on_click(cx.listener(move |a, _, _, c| a.open(request.clone(), true, c)))
                 };
-                body.push(refresh.into_any_element());
+                body.push(
+                    self.dialog_list
+                        .item(("refresh-item", ix), refresh)
+                        .into_any_element(),
+                );
             }
             if let Some(d) = &e.diagnostic {
                 body.push(
@@ -730,10 +762,6 @@ impl Workbench {
             );
         }
         let keys: &[(&str, &str)] = &[("Tab", "Move"), ("Esc", "Close")];
-        let reconcilable = self
-            .outbox
-            .iter()
-            .any(|e| e.state == OutboxState::UnknownOutcome);
         Some(
             if reconcilable {
                 key_hints("outbox-keys", keys, "Reconcile", skin, ON)

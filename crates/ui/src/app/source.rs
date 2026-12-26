@@ -711,6 +711,7 @@ impl Workbench {
         if self.panel == Panel::Findings {
             self.report.cancel_load();
         }
+        self.dialog_list.scroll.set_offset(Default::default());
         self.review_revealed_lines = false;
         self.panel = panel;
     }

@@ -49,13 +49,13 @@ impl Workbench {
         } else {
             0.
         };
-        let dock = self.overview_width.clamp(380., 480.);
+        let dock = self.overview_width;
         (self.panel == Panel::Preview
             && !self.showing_home
             && !self.scoped()
             && width >= DOCK_WIDTH
             && width - files - dock >= 410.)
-            .then(|| px(dock))
+            .then(|| self.inspector_width(window))
     }
 
     pub(crate) fn floating_inspector(&self, window: &Window) -> bool {

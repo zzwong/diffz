@@ -368,6 +368,7 @@ pub(crate) struct Workbench {
     view_error: Option<String>,
     pub browser: FileBrowserState,
     pub panel_focus: FocusHandle,
+    pub dialog_list: crate::review_panels::PanelList,
     pub scope_focus: FocusHandle,
     pub(crate) focus_diff_after_install: bool,
     pub return_focus: Option<FocusHandle>,
@@ -770,6 +771,7 @@ impl Workbench {
                 cx.focus_handle().tab_stop(true),
             ),
             panel_focus: cx.focus_handle().tab_stop(false),
+            dialog_list: crate::review_panels::PanelList::new(cx),
             scope_focus: cx.focus_handle().tab_stop(true),
             focus_diff_after_install: false,
             return_focus: None,
@@ -1458,6 +1460,8 @@ mod links_test;
 mod media_test;
 #[cfg(test)]
 mod motion_test;
+#[cfg(test)]
+mod panels_test;
 #[cfg(test)]
 mod progress_test;
 #[cfg(test)]

@@ -486,6 +486,15 @@ impl Workbench {
             cx.notify();
             return;
         }
+        if (matches!(self.panel, Panel::Keys | Panel::Recent | Panel::Outbox)
+            || (self.panel == Panel::Export && matches!(key, "pageup" | "pagedown")))
+            && !mods.modified()
+            && self.dialog_list.scroll_key(key, window, cx)
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.panel == Panel::Keys && key == "?" {
             self.command(Command::Cancel, window, cx);
             cx.stop_propagation();

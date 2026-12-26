@@ -996,10 +996,12 @@ impl Overlay {
             .flex()
             .flex_col()
             .bg(skin.ground(Ground::Raised))
-            .border_1()
+            .when(!matches!(self.mode, Mode::Docked { .. }), |d| d.border_1())
             .border_color(skin.border);
         match &self.mode {
-            Mode::Docked { width, .. } => base.w(*width).h_full().rounded_br(RADIUS_LG),
+            Mode::Docked { width, .. } => {
+                base.w(*width).h_full().border_l_1().rounded_br(RADIUS_LG)
+            }
             Mode::Modal(width) => base
                 .w_full()
                 .max_w(width.width())
@@ -1041,6 +1043,11 @@ impl RenderOnce for Overlay {
         let scope = self.focus.clone();
         let modal = matches!(self.mode, Mode::Modal(_) | Mode::Fill | Mode::Docked { .. });
         let floating = matches!(self.mode, Mode::Floating { .. });
+        let inset = if floating || matches!(self.mode, Mode::Docked { .. }) {
+            SPACE_12
+        } else {
+            SPACE_16
+        };
         if floating && let Some(focus) = self.focus.clone() {
             // A multiline field binds Tab more specifically than the window root.
             let back = focus.clone();
@@ -1100,13 +1107,13 @@ impl RenderOnce for Overlay {
             .when_some(self.scroll.clone(), |d, scroll| d.track_scroll(&scroll))
             .flex()
             .flex_col()
-            .when(modal, |d| d.p(SPACE_16).gap(self.modal_gap))
+            .when(modal, |d| d.p(inset).gap(self.modal_gap))
             .when(floating, |d| d.px(SPACE_12).py(SPACE_8).gap(SPACE_8))
             .children(children);
         if self.header && (modal || floating) {
             let mut header = super::panel_header("overlay-header", self.title.clone(), self.skin)
                 .on(Ground::Raised)
-                .inset(if modal { SPACE_16 } else { SPACE_12 });
+                .inset(inset);
             if let Some(heading) = heading {
                 header = header.selector(heading);
             }
@@ -1137,7 +1144,7 @@ impl RenderOnce for Overlay {
             card = card.child(
                 div()
                     .flex_shrink_0()
-                    .px(if floating { SPACE_12 } else { SPACE_16 })
+                    .px(inset)
                     .py(if floating { SPACE_6 } else { SPACE_8 })
                     .border_t_1()
                     .border_color(self.skin.border)
@@ -1163,8 +1170,9 @@ impl RenderOnce for Overlay {
                 .block_mouse_except_scroll()
                 .flex()
                 .justify_end()
-                .pr(SPACE_8)
-                .pb(bottom)
+                // Leave the workspace's own outer border visible.
+                .pr(SPACE_8 + px(1.))
+                .pb(bottom + px(1.))
                 .on_mouse_down(MouseButton::Left, move |_, w, cx| {
                     if let Some(dismiss) = &dismiss {
                         dismiss(w, cx);
