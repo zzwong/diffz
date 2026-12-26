@@ -7,7 +7,7 @@ use crate::theme::{Ground, Ink, Skin, Tone, code_font, ui_font};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{
     IconName,
-    input::{InputState, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
 };
 use gpui_kit::{Role as A11yRole, prelude::*, *};
 
@@ -94,6 +94,8 @@ pub struct Gallery {
     find: Entity<InputState>,
     long: Entity<InputState>,
     picker_query: Entity<InputState>,
+    picker_cursor: usize,
+    decision: usize,
     draft: Entity<TextareaState>,
     draft_focus: Entity<TextareaState>,
     draft_read_only: Entity<TextareaState>,
@@ -218,6 +220,14 @@ impl Gallery {
             });
         })
         .detach();
+        let picker_query = input("Search pages…", "", window, cx);
+        cx.subscribe(&picker_query, |g, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                g.picker_cursor = 0;
+                cx.notify();
+            }
+        })
+        .detach();
         let still_focus = std::array::from_fn(|_| cx.focus_handle());
         let copy_focus = std::array::from_fn(|_| cx.focus_handle());
         let posters = std::array::from_fn(|index| {
@@ -290,7 +300,9 @@ impl Gallery {
                 window,
                 cx,
             ),
-            picker_query: input("Search commands…", "", window, cx),
+            picker_query,
+            picker_cursor: 0,
+            decision: 1,
             draft: cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .rows(4)
@@ -388,7 +400,18 @@ impl Gallery {
     fn open_modal(&mut self, modal: Modal, window: &mut Window, cx: &mut Context<Self>) {
         self.modal_return = window.focused(cx);
         self.modal = Some(modal);
-        self.modal_focus.focus(window, cx);
+        match modal {
+            Modal::Picker => {
+                self.picker_cursor = 0;
+                self.picker_query
+                    .update(cx, |q, c| q.set_value("", window, c));
+                self.picker_query
+                    .read(cx)
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            Modal::Sheet => self.modal_focus.focus(window, cx),
+        }
         cx.notify();
     }
 
@@ -2747,13 +2770,16 @@ impl Gallery {
             .border_t_1()
             .border_color(skin.border)
             .bg(skin.surface)
-            .child(key_hints(
-                "gallery-keys",
-                &[("Tab", "Next control"), ("←→", "Choose"), ("Esc", "Close")],
-                "Activate",
-                skin,
-                Ground::Surface,
-            ))
+            .child(
+                key_hints(
+                    "gallery-keys",
+                    &[("Tab", "Next control"), ("←→", "Choose"), ("Esc", "Close")],
+                    "Activate",
+                    skin,
+                    Ground::Surface,
+                )
+                .test_support(),
+            )
             .child(div().flex_1())
             .when_some(self.reason.clone(), |d, reason| {
                 d.child(
@@ -2769,12 +2795,26 @@ impl Gallery {
             .children(edge)
     }
 
+    fn page_matches(&self, cx: &App) -> Vec<(usize, diffz_core::fuzzy::Match)> {
+        diffz_core::fuzzy::rank(
+            &self.picker_query.read(cx).value(),
+            Page::ALL.map(Page::label),
+        )
+    }
+
+    fn choose_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal = None;
+        self.focus.focus(window, cx);
+        self.pick_page(page, window, cx);
+        cx.notify();
+    }
+
     fn modal_overlay(&mut self, modal: Modal, cx: &mut Context<Self>) -> AnyElement {
         let skin = self.skin();
         let on = Ground::Raised;
         let close = Self::act(cx, |g, _: (), _, _| g.modal = None);
         let title = match modal {
-            Modal::Picker => "Commands",
+            Modal::Picker => "Gallery pages",
             Modal::Sheet => "Review preview",
         };
         let overlay = super::modal("gallery-modal", title, modal, skin)
@@ -2782,62 +2822,64 @@ impl Gallery {
             .return_focus(self.modal_return.clone())
             .on_dismiss(move |window, cx| close((), window, cx));
         match modal {
-            Modal::Picker => overlay
-                .child(
-                    field("picker-field", "Search commands", &self.picker_query, skin)
-                        .icon(IconName::Search)
-                        .on(on),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(SPACE_2)
-                        .child(section_label("picker-recent", "Recent", skin, on))
-                        .child(
-                            list_row("picker-0", "Toggle file tree", skin)
-                                .on(on)
-                                .pickable()
-                                .cursor(true)
-                                .key("Ctrl+B")
-                                .on_click(|_, _, _| {}),
-                        )
-                        .child(
-                            list_row("picker-1", "Toggle split layout", skin)
-                                .on(on)
-                                .pickable()
-                                .key("Ctrl+\\")
-                                .on_click(|_, _, _| {}),
-                        )
-                        .child(section_label("picker-all", "All commands", skin, on))
-                        .child(
-                            list_row("picker-2", "Change theme", skin)
-                                .on(on)
-                                .pickable()
-                                .opens()
-                                .on_click(|_, _, _| {}),
-                        )
-                        .child(
-                            list_row("picker-3", "Publish review", skin)
-                                .on(on)
-                                .pickable()
-                                .disabled("Sign in to GitHub to publish."),
-                        ),
-                )
-                .footer(key_hints(
-                    "picker-keys",
-                    &[("↑↓", "Move"), ("Esc", "Close")],
-                    "Run command",
-                    skin,
-                    on,
-                ))
-                .into_any_element(),
+            Modal::Picker => {
+                let hits = self.page_matches(cx);
+                let query = div()
+                    .child(
+                        field("picker-field", "Search pages", &self.picker_query, skin)
+                            .icon(IconName::Search)
+                            .on(on),
+                    )
+                    .capture_key_down(cx.listener(|g, event: &KeyDownEvent, window, cx| {
+                        let hits = g.page_matches(cx);
+                        match event.keystroke.key.as_str() {
+                            "up" => g.picker_cursor = g.picker_cursor.saturating_sub(1),
+                            "down" => {
+                                g.picker_cursor =
+                                    (g.picker_cursor + 1).min(hits.len().saturating_sub(1))
+                            }
+                            "enter" => {
+                                if let Some((index, _)) = hits.get(g.picker_cursor) {
+                                    g.choose_page(Page::ALL[*index], window, cx);
+                                }
+                            }
+                            _ => return,
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }));
+                overlay
+                    .child(query)
+                    .when(hits.is_empty(), |o| {
+                        o.child(empty("no-pages", "No matching pages.", skin, on))
+                    })
+                    .children(hits.into_iter().enumerate().map(|(i, (index, hit))| {
+                        let page = Page::ALL[index];
+                        list_row(("picker-page", index), page.label(), skin)
+                            .on(on)
+                            .pickable()
+                            .matches(hit.ranges)
+                            .checked(self.page == page)
+                            .cursor(self.picker_cursor == i)
+                            .arrow_driven()
+                            .on_click(cx.listener(move |g, _, w, c| g.choose_page(page, w, c)))
+                    }))
+                    .footer(key_hints(
+                        "picker-keys",
+                        &[("↑↓", "Move"), ("Esc", "Close")],
+                        "Open page",
+                        skin,
+                        on,
+                    ))
+                    .into_any_element()
+            }
             Modal::Sheet => overlay
                 .child(
                     notice(
                         "sheet-notice",
                         NoticeTone::Accent,
-                        "2 comments and 1 approval will be sent.",
+                        "This is a sample review. Nothing will be sent.",
                         skin,
                     )
                     .on(on),
@@ -2863,9 +2905,9 @@ impl Gallery {
                                         Segment::new("Approve"),
                                         Segment::new("Request Changes"),
                                     ])
-                                    .chosen(1)
+                                    .chosen(self.decision)
                                     .on(on)
-                                    .on_pick(|_, _, _| {}),
+                                    .on_pick(Self::act(cx, |g, ix, _, _| g.decision = ix)),
                             ),
                         ),
                 )
@@ -2875,14 +2917,17 @@ impl Gallery {
                         .items_center()
                         .justify_end()
                         .gap(SPACE_8)
-                        .child(button("sheet-cancel", "Cancel", skin).on(on).on_click({
-                            let close = Self::act(cx, |g, _: (), _, _| g.modal = None);
-                            move |_, window, cx| close((), window, cx)
-                        }))
                         .child(
-                            button("sheet-send", "Publish Review", skin)
+                            button("sheet-done", "Done", skin)
                                 .style(ButtonStyle::Primary)
-                                .on(on),
+                                .on(on)
+                                .on_click(cx.listener(|g, _, w, c| {
+                                    g.modal = None;
+                                    if let Some(opener) = g.modal_return.take() {
+                                        opener.focus(w, c);
+                                    }
+                                    c.notify();
+                                })),
                         ),
                 )
                 .into_any_element(),
@@ -3105,6 +3150,39 @@ fn a_hidden_motion_choice_reveals_and_changes_on_the_first_press(cx: &mut TestAp
         assert!(c.reduce_motion());
         w.press("left", c);
         assert!(!c.reduce_motion());
+    });
+}
+
+#[cfg(test)]
+#[gpui_kit::test]
+fn gallery_dialogs_follow_their_controls_without_running_review_commands(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt;
+    cx.update(gpui_kit::init);
+    let (window, view) = crate::test_support::open_window(cx, WindowOptions::default(), |w, c| {
+        c.new(|c| Gallery::new(w, c))
+    });
+    let mut cx = VisualTestContext::from_window(window, cx);
+    cx.update(|w, c| {
+        w.activate_window();
+        view.update(c, |g, c| {
+            g.pick_page(Page::Frames, w, c);
+            g.focus.focus(w, c);
+            g.open_modal(Modal::Sheet, w, c);
+        });
+        w.render_frame(c);
+        w.click("sheet-done", c);
+        assert!(view.read(c).focus.is_focused(w));
+        view.update(c, |g, c| g.open_modal(Modal::Picker, w, c));
+        w.render_frame(c);
+    });
+    cx.simulate_keystrokes("down");
+    cx.update(|_, c| assert_eq!(view.read(c).picker_cursor, 1));
+    cx.simulate_input("lens");
+    cx.simulate_keystrokes("enter");
+    cx.update(|w, c| {
+        let g = view.read(c);
+        assert!(g.modal.is_none() && g.focus.is_focused(w));
+        assert_eq!(g.page, Page::Lenses);
     });
 }
 
