@@ -2124,6 +2124,15 @@ impl Gallery {
                         ),
                 ),
                 specimen(
+                    "Setting shortcuts",
+                    Some("Appearance keeps the saved values above the scrolling choices."),
+                    skin,
+                    div().flex().gap(SPACE_8).w_full().children(
+                        [("File icons", "Selected"), ("Motion", "Snappy"), ("Themes", "Built-in dark")]
+                            .map(|(label, value)| summary_cell(label, label, value, skin, on, |_, _, _| {})),
+                    ),
+                ),
+                specimen(
                     "Hosted title",
                     Some("The title wraps around the arrow and keeps the review number."),
                     skin,

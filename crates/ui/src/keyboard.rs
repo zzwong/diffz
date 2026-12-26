@@ -456,6 +456,17 @@ impl Workbench {
         {
             let last = Self::INSTALLED_START + self.themes.len() - 1;
             match key {
+                "left" | "right" => {
+                    let sections = Self::APPEARANCE_STARTS;
+                    let current =
+                        sections.partition_point(|&start| start <= self.appearance_index) - 1;
+                    if let Some(section) = crate::design::segment_step(key, current, sections.len())
+                    {
+                        self.jump_appearance(section, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 "up" => self.appearance_index = self.appearance_index.saturating_sub(1),
                 "down" => self.appearance_index = (self.appearance_index + 1).min(last),
                 "home" => self.appearance_index = 0,

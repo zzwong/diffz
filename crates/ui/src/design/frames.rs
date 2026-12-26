@@ -331,11 +331,11 @@ fn summary_line(id: &'static str, role: Ty, rest: Hsla, hover: Hsla) -> Stateful
         .group_hover(SUMMARY_GROUP, move |s| s.text_color(hover))
 }
 
-/// Stack the count over its label so three buttons fit a narrow panel.
+/// Stack a count or setting over its label so three buttons fit a narrow panel.
 pub fn summary_cell(
     id: impl Into<ElementId>,
     label: &'static str,
-    count: usize,
+    value: impl std::fmt::Display,
     skin: Skin,
     ground: Ground,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -346,7 +346,7 @@ pub fn summary_cell(
         .group(SUMMARY_GROUP)
         .id(id)
         .role(Role::Button)
-        .aria_label(format!("{label}: {count}"))
+        .aria_label(format!("{label}: {value}"))
         .flex_1()
         .min_w_0()
         .flex()
@@ -359,7 +359,15 @@ pub fn summary_cell(
         .hover(move |s| s.bg(hover.fill))
         .cursor_pointer()
         .on_click(click)
-        .child(summary_line("count", Ty::Heading, rest.count, hover.count).child(count.to_string()))
+        .child(
+            summary_line("count", Ty::Heading, rest.count, hover.count)
+                .max_w_full()
+                .px(SPACE_4)
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .overflow_hidden()
+                .child(value.to_string()),
+        )
         .child(summary_line("caption", Ty::Caption, rest.caption, hover.caption).child(label));
     with_ring(tab_stop(cell, None), focus_ring(skin, ground), Shown::Live)
 }
@@ -734,6 +742,7 @@ pub struct Overlay {
     modal_gap: Pixels,
     scroll: Option<ScrollHandle>,
     heading: Option<AnyElement>,
+    shortcuts: Option<AnyElement>,
     max_height: Option<Pixels>,
     min_height: Option<Pixels>,
     measure: Option<AnchorSlot>,
@@ -831,6 +840,7 @@ impl Overlay {
             modal_gap: SPACE_8,
             scroll: None,
             heading: None,
+            shortcuts: None,
             max_height: None,
             min_height: None,
             measure: None,
@@ -953,6 +963,12 @@ impl Overlay {
             }
             dismiss(window, cx);
         }))
+    }
+
+    /// Keep section shortcuts within reach even at the end of a long list.
+    pub(crate) fn shortcuts(mut self, shortcuts: impl IntoElement) -> Self {
+        self.shortcuts = Some(shortcuts.into_any_element());
+        self
     }
 
     /// Share a workspace edge with the source while retaining modal focus
@@ -1098,6 +1114,17 @@ impl RenderOnce for Overlay {
                 Some(dismiss) => header.on_close(move |window, cx| dismiss(window, cx)),
                 None => header,
             });
+        }
+        if let Some(shortcuts) = self.shortcuts.take() {
+            card = card.child(
+                div()
+                    .flex_shrink_0()
+                    .px(SPACE_16)
+                    .py(SPACE_8)
+                    .border_b_1()
+                    .border_color(self.skin.border)
+                    .child(shortcuts),
+            );
         }
         card = card.child(body);
         if let Some(slot) = self.measure.take() {

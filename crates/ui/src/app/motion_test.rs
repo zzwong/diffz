@@ -20,6 +20,8 @@ fn mouse_appearance_returns_keys_to_the_diff_tree_or_home(cx: &mut TestAppContex
     let natural = cx.update(|w, c| {
         w.render_frame(c);
         assert!(view.read(c).panel_focus.is_focused(w));
+        w.click(("appearance-section", 1usize), c);
+        w.render_frame(c);
         w.find(("appearance", Workbench::MOTION_START + 1))
             .bounds()
             .center()

@@ -228,10 +228,13 @@ Motion appears while the system overrides Snappy or Natural. Off already
 reduces motion, so it shows no override note. Choosing a pace again uses
 the latest system reading, including changes while Off.
 
-Use Up, Down, Home and End to move the cursor, Enter or Space to apply,
-or click any visible part of a row. Tab moves between the
-list and Close. A resize reveals the cursor. A single press applies the live
-choice even after scrolling or before the next paint. Esc restores the
+Appearance opens at the saved theme and keeps shortcuts for File icons,
+Motion and Themes above the list. Each shows the saved value. Click one or
+use Left and Right to jump to the saved choice in that section without
+applying a change. Use Up, Down, Home and End to move the cursor, Enter or
+Space to apply, or click any visible part of a row. Tab moves between the
+list, Close and the shortcuts. A resize reveals the cursor. A single press
+applies the live choice even after scrolling or before the next paint. Esc restores the
 opener, including when one dialog replaced another. Clicking Appearance
 leaves the previous keyboard focus as the return target, so diff shortcuts
 work immediately after a mouse pick from the diff.

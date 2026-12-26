@@ -207,7 +207,10 @@ impl Workbench {
             frame = frame.track_scroll(&self.source_choice_scroll);
         }
         if self.panel == Panel::Themes {
-            frame = frame.list_body().track_scroll(&self.appearance_scroll);
+            frame = frame
+                .shortcuts(self.appearance_shortcuts(skin, cx))
+                .list_body()
+                .track_scroll(&self.appearance_scroll);
         }
         if self.panel == Panel::Recent {
             frame = frame.at_start();
@@ -391,6 +394,25 @@ impl Workbench {
         )
     }
 
+    fn appearance_shortcuts(&self, skin: Skin, cx: &mut Context<Self>) -> Div {
+        div().flex().gap(design::SPACE_8).children(
+            self.appearance_sections()
+                .into_iter()
+                .enumerate()
+                .map(|(i, (label, value, _))| {
+                    design::summary_cell(
+                        ("appearance-section", i),
+                        label,
+                        value,
+                        skin,
+                        ON,
+                        cx.listener(move |app, _, w, c| app.jump_appearance(i, w, c)),
+                    )
+                    .test_support()
+                }),
+        )
+    }
+
     fn appearance_panel(
         &self,
         body: &mut Vec<AnyElement>,
@@ -531,7 +553,7 @@ impl Workbench {
         Some(
             hints(
                 "themes-keys",
-                &[("↑ ↓", "Move"), ("Esc", "Close")],
+                &[("← →", "Section"), ("↑ ↓", "Move"), ("Esc", "Close")],
                 "Apply",
                 skin,
             )
