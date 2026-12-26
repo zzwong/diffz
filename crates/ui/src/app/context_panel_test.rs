@@ -568,6 +568,17 @@ fn sessions_reveal_each_copy_action_after_keys_and_wheel_scrolling(cx: &mut Test
         window.press("down", cx);
         window.press("down", cx);
         check(window, 0);
+        let status = app.read(cx).status.clone();
+        window.press("enter", cx);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().unwrap(),
+            "session-0"
+        );
+        assert_eq!(
+            app.read(cx).status,
+            status,
+            "Copy ID gives its own feedback"
+        );
         activation::hide_and_reveal(window, cx, "sessions", ("session-action", 0usize), "end");
         window.press("end", cx);
         assert!(!window.find(("session-action", 0usize)).visible());
@@ -682,6 +693,24 @@ fn a_long_local_title_gives_both_revisions_the_full_panel_width(cx: &mut TestApp
         );
         assert_eq!(heading.bounds().intersect(&revisions), revisions);
     });
+}
+
+#[gpui_kit::test]
+fn description_omits_only_the_matching_review_identity(cx: &mut TestAppContext) {
+    use diffz_core::domain::ProviderId;
+    for (provider, suffix) in [
+        (ProviderId::GITHUB, "acme/widget #7"),
+        (ProviderId::GITLAB, "acme/widget !7"),
+    ] {
+        let mut review = entire_review();
+        review.snapshot.remote.as_mut().unwrap().provider = provider;
+        review.snapshot.title = format!("Retry · follow up on {suffix} · {suffix}");
+        let (_, visual) = description(review, cx);
+        visual.update(|w, _| {
+            let title = format!("Retry · follow up on {suffix}");
+            assert_eq!(w.find("description-title").label(), Some(title.as_str()));
+        });
+    }
 }
 
 #[gpui_kit::test]

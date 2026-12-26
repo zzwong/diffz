@@ -38,6 +38,9 @@ pub(crate) use scroll::PanelList;
 /// Only LocalGit appends a pair of short object IDs. Hosted titles are free text.
 fn title_parts(snapshot: &Snapshot) -> (&str, Option<&str>) {
     let title = snapshot.title.as_str();
+    if let Some(name) = crate::chrome::hosted_title(snapshot) {
+        return (name, None);
+    }
     if let Some(local) = &snapshot.local
         && local.capture == LocalCapture::Compare
         && let Some((name, pair)) = title.rsplit_once(" · ")

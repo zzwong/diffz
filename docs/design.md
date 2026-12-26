@@ -826,8 +826,9 @@ An individual vote says “Approval recorded”, not that the review is approved
 A read-only compare says checks were not captured, not that none were reported.
 The count and caption use inks solved for the current fill. Keyboard focus
 adds a ring without changing that fill. Below the shortcuts, `description_title`
-uses `wrapping_arrows` to keep the full title, repository and review number
-visible. Only a local comparison gives its short revisions a separate line
+uses `wrapping_arrows` to keep the full title visible. Like Files, it drops
+only the exact review identity the provider appended to the title.
+Only a local comparison gives its short revisions a separate line
 with `with_arrows`. When Clear Release Filter disappears on activation or
 refresh, focus returns to the selector if the action had focus.
 

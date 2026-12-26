@@ -349,13 +349,9 @@ impl Workbench {
                         button(("session-copy", index), "Copy ID", skin)
                             .style(ButtonStyle::Quiet)
                             .on(on)
-                            .a11y_label("Copy session ID")
+                            .a11y_label(format!("Copy session ID: {}", row.id))
                             .tooltip(row.id.clone())
-                            .copies(row.id.clone())
-                            .on_click(cx.listener(|a, _, _, c| {
-                                a.status = "Copied session ID".into();
-                                c.notify();
-                            })),
+                            .copies(row.id.clone()),
                     ),
                 );
                 if !when.is_empty() {
