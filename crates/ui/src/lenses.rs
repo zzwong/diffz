@@ -2000,14 +2000,12 @@ impl Workbench {
                             "{} {line}",
                             if side == Side::Left { "Old" } else { "New" }
                         ))
-                        .child(
-                            button("lens-comment", "Comment", skin)
-                                .style(ButtonStyle::Quiet)
-                                .on_click(cx.listener(move |a, _, w, cx| {
-                                    a.activate_result(selected, false, Some(w), cx);
-                                    a.command(Command::Comment, w, cx)
-                                })),
-                        );
+                        .child(crate::design::lens_comment_button(width, skin).on_click(
+                            cx.listener(move |a, _, w, cx| {
+                                a.activate_result(selected, false, Some(w), cx);
+                                a.command(Command::Comment, w, cx)
+                            }),
+                        ));
                 }
                 if row.error {
                     footer = footer.child(button("lens-view-patch", "View Patch", skin).on_click(

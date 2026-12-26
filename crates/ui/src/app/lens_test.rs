@@ -4017,6 +4017,7 @@ fn added_api_wraps_a_whole_signature_above_one_row_of_actions(cx: &mut TestAppCo
         let opened = opened_patch("api-added", &patch);
         let file = opened.snapshot.patch.files[0].id.clone();
         app.install(opened, vec![], cx);
+        app.preferred_widths.overview = 280.;
         app.lenses.comparisons.push(Comparison {
             lens: "api".into(),
             file,
@@ -4029,6 +4030,10 @@ fn added_api_wraps_a_whole_signature_above_one_row_of_actions(cx: &mut TestAppCo
         let signature = w.find("api-new-signature").bounds();
         assert!(signature.size.height > px(20.));
         let y = w.find("Previous").bounds().top();
+        assert_eq!(
+            w.find("lens-comment").bounds().size.width,
+            crate::design::CONTROL_HEIGHT
+        );
         for id in ["Next", "lens-comment", "lens-open"] {
             assert_eq!(w.find(id).bounds().top(), y);
         }

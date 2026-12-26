@@ -1959,16 +1959,17 @@ impl Gallery {
             skin,
             vec![specimen(
                 "Added function",
-                Some("The entire signature wraps. The arrows step between results."),
+                Some("At the narrowest panel width the full signature wraps and Comment uses an icon."),
                 skin,
                 div()
                     .w_full()
-                    .max_w(px(360.))
+                    .max_w(px(280.))
                     .flex()
                     .flex_col()
                     .gap(SPACE_8)
                     .bg(skin.surface)
-                    .p(SPACE_8)
+                    .px(SPACE_16)
+                    .py(SPACE_8)
                     .rounded(RADIUS_MD)
                     .child(signature_card(
                         "lens-signature",
@@ -1980,15 +1981,14 @@ impl Gallery {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(SPACE_4)
                             .ty(Role::Caption)
                             .child(step_button("lens-prev", false, "Previous result", skin))
                             .child(step_button("lens-next", true, "Next result", skin))
                             .child("New 1500")
-                            .child(
-                                button("lens-comment", "Comment", skin).style(ButtonStyle::Quiet),
-                            )
+                            .child(lens_comment_button(280., skin))
                             .child(
                                 button("lens-open", "Open File", skin).style(ButtonStyle::Quiet),
                             ),

@@ -367,6 +367,17 @@ pub fn icon_button(
     button
 }
 
+/// Leave room for Open File even at the narrowest inspector width.
+pub(crate) fn lens_comment_button(width: f32, skin: Skin) -> Button {
+    let comment = if width < 340. {
+        icon_button("lens-comment", AppIcon::MessageSquare, "Comment", skin)
+            .tooltip("Comment on this result")
+    } else {
+        button("lens-comment", "Comment", skin)
+    };
+    comment.style(ButtonStyle::Quiet)
+}
+
 /// Move within an ordered list without displacing the query or result actions.
 pub(crate) fn step_button(
     id: &'static str,
