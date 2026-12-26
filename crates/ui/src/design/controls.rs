@@ -82,7 +82,7 @@ pub(crate) fn tab_stop(el: Stateful<Div>, handle: Option<&FocusHandle>) -> State
 /// A row can contain several tab stops. Follow a new keyboard stop, but
 /// leave wheel scrolling alone while focus stays put.
 #[derive(IntoElement)]
-struct RevealRow {
+pub(crate) struct RevealRow {
     id: ElementId,
     scroll: ScrollHandle,
     row: AnyElement,
@@ -92,7 +92,7 @@ pub(crate) fn reveal_row(
     id: impl Into<ElementId>,
     scroll: &ScrollHandle,
     row: impl IntoElement,
-) -> impl IntoElement + use<> {
+) -> RevealRow {
     RevealRow {
         id: id.into(),
         scroll: scroll.clone(),
