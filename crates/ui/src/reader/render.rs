@@ -53,8 +53,11 @@ impl Render for Workbench {
         {
             self.ensure_generated_paths_input(window, cx);
         }
+        if !self.quick_menu_valid() {
+            self.dismiss_quick_menu(window, cx);
+        }
         let covered = self.panel != Panel::None
-            || self.context_menu
+            || self.menu_open()
             || self.media.viewer.is_some()
             || self.home.customize_open;
         motion::covered(covered || self.files_peek.shown(), cx);
@@ -684,6 +687,7 @@ impl Render for Workbench {
         } else if self.panel != Panel::None && review_dock.is_none() {
             root = root.child(self.panel_view(window, cx));
         }
+        root = root.children(self.quick_menu_view(cx));
         if let Some(viewer) = self.image_viewer(window, cx) {
             root = root.child(viewer);
         }

@@ -1,3 +1,4 @@
+mod quick_menu;
 mod widths;
 use super::{
     Panel, Workbench,

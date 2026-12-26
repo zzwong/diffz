@@ -166,7 +166,7 @@ impl Workbench {
     fn allow_byline_tip(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
             && self.panel == Panel::None
-            && !self.context_menu
+            && !self.menu_open()
             && !self.byline_press.enter
             && !self.byline_press.space
             && !self.byline_press.pointer

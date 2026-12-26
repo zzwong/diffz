@@ -897,7 +897,7 @@ impl Workbench {
         self.showing_artifacts()
             && !self.artifacts.compare_previous
             && self.panel == super::Panel::None
-            && !self.context_menu
+            && !self.menu_open()
             && self.media.viewer.is_none()
             && window.is_window_active()
             && window.is_visible()

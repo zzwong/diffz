@@ -312,6 +312,7 @@ pub(crate) struct Workbench {
     /// What the context panel shows. A review that lacks it shows Description instead.
     pub context_kind: crate::review_panels::ContextKind,
     pub context_menu: bool,
+    pub(crate) quick_menu: Option<crate::reader::QuickMenu>,
     pub context_anchor: crate::design::AnchorSlot,
     pub context_menu_focus: FocusHandle,
     pub context_selector: FocusHandle,
@@ -719,6 +720,7 @@ impl Workbench {
             reviewed_focus: cx.focus_handle(),
             context_kind: Default::default(),
             context_menu: false,
+            quick_menu: None,
             context_anchor: crate::design::AnchorSlot::new(),
             context_menu_focus: cx.focus_handle(),
             context_selector: cx.focus_handle(),

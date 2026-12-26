@@ -52,7 +52,7 @@ impl Workbench {
     fn description_foreground(&self, window: &Window) -> bool {
         self.showing_description()
             && self.panel == crate::app::Panel::None
-            && !self.context_menu
+            && !self.menu_open()
             && self.media.viewer.is_none()
             && window.is_window_active()
             && window.is_visible()

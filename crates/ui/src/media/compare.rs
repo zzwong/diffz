@@ -98,7 +98,7 @@ impl Workbench {
             && self.panel == Panel::None
             && self.media.viewer.is_none()
             && !self.showing_home
-            && !self.context_menu
+            && !self.menu_open()
             && !self.files_peek.shown()
     }
 
